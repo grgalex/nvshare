@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define WEAK __attribute__((weak))
 
@@ -130,7 +131,8 @@ static int unknown_function(void) { return 0; }
 
 /*
  * Like the real driver: pick the newest variant, and the per-thread default
- * stream one when asked to. An unknown symbol is not an error: NULL, with
+ * stream one when asked to (cuGetProcAddress_v2 only from CUDA 12.0). An
+ * unknown symbol is not an error: NULL, with
  * status CU_GET_PROC_ADDRESS_SYMBOL_NOT_FOUND. With FAKE_CUDA_UNKNOWN_PROCS
  * set, return a function libnvshare doesn't know instead; with
  * FAKE_CUDA_FAIL_PROCS, fail.
@@ -143,7 +145,6 @@ WEAK int cuGetProcAddress_v2(const char *symbol, void **pfn, int version,
 	char name[128];
 	void *self;
 
-	(void)version;
 	*pfn = NULL;
 	if (getenv("FAKE_CUDA_FAIL_PROCS") != NULL) {
 		*pfn = NULL;
@@ -152,6 +153,9 @@ WEAK int cuGetProcAddress_v2(const char *symbol, void **pfn, int version,
 	} else {
 		self = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD);
 		for (; *pfn == NULL && suffix < suffixes + 6; suffix++) {
+			if (strcmp(symbol, "cuGetProcAddress") == 0 &&
+			    strcmp(*suffix, "_v2") == 0 && version < 12000)
+				continue;
 			snprintf(name, sizeof(name), "%s%s", symbol, *suffix);
 			*pfn = dlsym(self, name);
 		}
@@ -161,4 +165,18 @@ WEAK int cuGetProcAddress_v2(const char *symbol, void **pfn, int version,
 	if (getenv("FAKE_CUDA_FAIL_PROCS") != NULL)
 		return 500; /* CUDA_ERROR_NOT_FOUND */
 	return 0;
+}
+
+/* Like the real driver: an unknown symbol is an error, and *pfn is untouched */
+WEAK int cuGetProcAddress(const char *symbol, void **pfn, int version,
+			  unsigned long long flags)
+{
+	void *fn;
+	int ret = cuGetProcAddress_v2(symbol, &fn, version, flags, NULL);
+
+	if (ret == 0 && fn == NULL)
+		ret = 500; /* CUDA_ERROR_NOT_FOUND */
+	if (ret == 0)
+		*pfn = fn;
+	return ret;
 }

@@ -607,6 +607,22 @@ void *dlsym_234(void *handle, const char *symbol)
  *
  * The logic is the same as when interposing dlsym().
  */
+/*
+ * Our cuGetProcAddress, in the version the driver gives for cudaVersion: from
+ * CUDA 12.0 that's cuGetProcAddress_v2, which also reports a status.
+ */
+static void *get_proc_address_hook(int cudaVersion, cuuint64_t flags)
+{
+	void *fn = NULL;
+
+	if (real_cuGetProcAddress_v2 != NULL)
+		real_cuGetProcAddress_v2("cuGetProcAddress", &fn, cudaVersion,
+					 flags, NULL);
+	if (fn != NULL && fn == (void *)real_cuGetProcAddress_v2)
+		return (void *)(&cuGetProcAddress_v2);
+	return (void *)(&cuGetProcAddress);
+}
+
 CUresult cuGetProcAddress(const char *symbol, void **pfn, int cudaVersion,
 	cuuint64_t flags)
 {
@@ -630,7 +646,7 @@ CUresult cuGetProcAddress(const char *symbol, void **pfn, int cudaVersion,
 	} else if (strcmp(symbol, "cuMemGetInfo") == 0) {
 		*pfn = (void *)(&cuMemGetInfo);
 	} else if (strcmp(symbol, "cuGetProcAddress") == 0) {
-		*pfn = (void *)(&cuGetProcAddress);
+		*pfn = get_proc_address_hook(cudaVersion, flags);
 	} else if (strcmp(symbol, "cuGetProcAddress_v2") == 0) {
 		*pfn = (void *)(&cuGetProcAddress_v2);
 	} else if (strcmp(symbol, "cuInit") == 0) {
@@ -675,7 +691,7 @@ CUresult cuGetProcAddress_v2(const char *symbol, void **pfn, int cudaVersion,
 	} else if (strcmp(symbol, "cuMemGetInfo") == 0) {
 		*pfn = (void *)(&cuMemGetInfo);
 	} else if (strcmp(symbol, "cuGetProcAddress") == 0) {
-		*pfn = (void *)(&cuGetProcAddress);
+		*pfn = get_proc_address_hook(cudaVersion, flags);
 	} else if (strcmp(symbol, "cuGetProcAddress_v2") == 0) {
 		*pfn = (void *)(&cuGetProcAddress_v2);
 	} else if (strcmp(symbol, "cuInit") == 0) {
