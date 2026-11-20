@@ -28,7 +28,8 @@ start_scheduler
 
 # lookup SYMBOL: look SYMBOL up, return the lookup's status.
 lookup() {
-	LD_LIBRARY_PATH=$TEST_TMP LD_PRELOAD=$NVSHARE_BIN/libnvshare.so \
+	FAKE_CUDA_UNKNOWN_PROCS=1 LD_LIBRARY_PATH=$TEST_TMP \
+		LD_PRELOAD=$NVSHARE_BIN/libnvshare.so \
 		timeout 10 "$TEST_TMP/app" "$1" >"$TEST_TMP/$1.log" 2>&1
 }
 

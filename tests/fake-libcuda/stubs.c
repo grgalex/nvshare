@@ -18,9 +18,20 @@
  * as weak no-ops. A test overrides a symbol by defining it in its own file.
  */
 
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #define WEAK __attribute__((weak))
+
+/* The last launch or copy variant called, for tests to check which one. */
+static const char *last_call = "none";
+
+WEAK const char *fake_last_call(void) { return last_call; }
+
+#define COUNTED(name) WEAK int name(void) { last_call = #name; return 0; }
 
 WEAK int cuInit(unsigned int flags) { (void)flags; return 0; }
 
@@ -49,17 +60,28 @@ WEAK int cuMemAllocManaged(void) { return 0; }
 WEAK int cuMemFree_v2(void) { return 0; }
 WEAK int cuCtxSetCurrent(void) { return 0; }
 WEAK int cuCtxGetCurrent(void) { return 0; }
-WEAK int cuLaunchKernel(void) { return 0; }
 WEAK int cuLaunchKernelEx(void) { return 0; }
 WEAK int cuLaunchCooperativeKernel(void) { return 0; }
-WEAK int cuMemcpy(void) { return 0; }
-WEAK int cuMemcpyAsync(void) { return 0; }
-WEAK int cuMemcpyDtoH_v2(void) { return 0; }
-WEAK int cuMemcpyDtoHAsync_v2(void) { return 0; }
-WEAK int cuMemcpyHtoD_v2(void) { return 0; }
-WEAK int cuMemcpyHtoDAsync_v2(void) { return 0; }
-WEAK int cuMemcpyDtoD_v2(void) { return 0; }
-WEAK int cuMemcpyDtoDAsync_v2(void) { return 0; }
+COUNTED(cuLaunchKernel)
+COUNTED(cuLaunchKernel_ptsz)
+COUNTED(cuMemcpy)
+COUNTED(cuMemcpy_ptds)
+COUNTED(cuMemcpyAsync)
+COUNTED(cuMemcpyAsync_ptsz)
+COUNTED(cuMemcpyDtoH_v2)
+COUNTED(cuMemcpyDtoH_v2_ptds)
+COUNTED(cuMemcpyDtoHAsync_v2)
+COUNTED(cuMemcpyDtoHAsync_v2_ptsz)
+COUNTED(cuMemcpyHtoD_v2)
+COUNTED(cuMemcpyHtoD_v2_ptds)
+COUNTED(cuMemcpyHtoDAsync_v2)
+COUNTED(cuMemcpyHtoDAsync_v2_ptsz)
+COUNTED(cuMemcpyDtoD_v2)
+COUNTED(cuMemcpyDtoD_v2_ptds)
+COUNTED(cuMemcpyDtoDAsync_v2)
+COUNTED(cuMemcpyDtoDAsync_v2_ptsz)
+COUNTED(cuGraphLaunch)
+COUNTED(cuGraphLaunch_ptsz)
 
 /* One capture at a time. Like the real driver, a sync during it fails (900)
  * and invalidates it. The stream right after the origin stream has joined
@@ -104,17 +126,39 @@ WEAK int cuCtxSynchronize(void)
 	return 0;
 }
 
-WEAK int cuGraphLaunch(void *exec, void *stream) { (void)exec; (void)stream; return 0; }
-
-/* Returns a function libnvshare doesn't know for every symbol */
 static int unknown_function(void) { return 0; }
 
+/*
+ * Like the real driver: pick the newest variant, and the per-thread default
+ * stream one when asked to. An unknown symbol is not an error: NULL, with
+ * status CU_GET_PROC_ADDRESS_SYMBOL_NOT_FOUND. With FAKE_CUDA_UNKNOWN_PROCS
+ * set, return a function libnvshare doesn't know instead; with
+ * FAKE_CUDA_FAIL_PROCS, fail.
+ */
 WEAK int cuGetProcAddress_v2(const char *symbol, void **pfn, int version,
 			     unsigned long long flags, int *status)
 {
-	(void)symbol; (void)version; (void)flags;
-	*pfn = (void *)unknown_function;
+	static const char *suffixes[] = {"_v2_ptsz", "_v2_ptds", "_ptsz", "_ptds", "_v2", ""};
+	const char **suffix = (flags & 2) ? suffixes : suffixes + 4;
+	char name[128];
+	void *self;
+
+	(void)version;
+	*pfn = NULL;
+	if (getenv("FAKE_CUDA_FAIL_PROCS") != NULL) {
+		*pfn = NULL;
+	} else if (getenv("FAKE_CUDA_UNKNOWN_PROCS") != NULL) {
+		*pfn = (void *)unknown_function;
+	} else {
+		self = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD);
+		for (; *pfn == NULL && suffix < suffixes + 6; suffix++) {
+			snprintf(name, sizeof(name), "%s%s", symbol, *suffix);
+			*pfn = dlsym(self, name);
+		}
+	}
 	if (status != NULL)
-		*status = 0;
+		*status = *pfn != NULL ? 0 : 1; /* CU_GET_PROC_ADDRESS_SYMBOL_NOT_FOUND */
+	if (getenv("FAKE_CUDA_FAIL_PROCS") != NULL)
+		return 500; /* CUDA_ERROR_NOT_FOUND */
 	return 0;
 }

@@ -50,6 +50,7 @@
 static void *real_dlsym_225(void *handle, const char *symbol);
 static void *get_variant_hook(const char *symbol);
 static void *hook_for_real(const char *symbol, void *fn);
+static void *hook_proc(const char *symbol, void *fn, CUresult *result);
 
 cuCtxSynchronize_func real_cuCtxSynchronize = NULL;
 cuLaunchKernel_func real_cuLaunchKernel = NULL;
@@ -71,6 +72,15 @@ cuGetErrorName_func real_cuGetErrorName = NULL;
 cuCtxSetCurrent_func real_cuCtxSetCurrent = NULL;
 cuCtxGetCurrent_func real_cuCtxGetCurrent = NULL;
 cuInit_func real_cuInit = NULL;
+cuLaunchKernel_func real_cuLaunchKernel_ptsz = NULL;
+cuMemcpy_func real_cuMemcpy_ptds = NULL;
+cuMemcpyAsync_func real_cuMemcpyAsync_ptsz = NULL;
+cuMemcpyDtoH_func real_cuMemcpyDtoH_v2_ptds = NULL;
+cuMemcpyDtoHAsync_func real_cuMemcpyDtoHAsync_v2_ptsz = NULL;
+cuMemcpyHtoD_func real_cuMemcpyHtoD_v2_ptds = NULL;
+cuMemcpyHtoDAsync_func real_cuMemcpyHtoDAsync_v2_ptsz = NULL;
+cuMemcpyDtoD_func real_cuMemcpyDtoD_v2_ptds = NULL;
+cuMemcpyDtoDAsync_func real_cuMemcpyDtoDAsync_v2_ptsz = NULL;
 cuLaunchKernelEx_func real_cuLaunchKernelEx = NULL;
 cuLaunchKernelEx_func real_cuLaunchKernelEx_ptsz = NULL;
 cuLaunchCooperativeKernel_func real_cuLaunchCooperativeKernel = NULL;
@@ -308,6 +318,15 @@ static void bootstrap_cuda(void)
 		log_fatal("%s", error);
 
 	/* Optional: older drivers lack some of these. */
+	real_cuLaunchKernel_ptsz = (cuLaunchKernel_func)optional_sym(cuda_handle, "cuLaunchKernel_ptsz");
+	real_cuMemcpy_ptds = (cuMemcpy_func)optional_sym(cuda_handle, "cuMemcpy_ptds");
+	real_cuMemcpyAsync_ptsz = (cuMemcpyAsync_func)optional_sym(cuda_handle, "cuMemcpyAsync_ptsz");
+	real_cuMemcpyDtoH_v2_ptds = (cuMemcpyDtoH_func)optional_sym(cuda_handle, "cuMemcpyDtoH_v2_ptds");
+	real_cuMemcpyDtoHAsync_v2_ptsz = (cuMemcpyDtoHAsync_func)optional_sym(cuda_handle, "cuMemcpyDtoHAsync_v2_ptsz");
+	real_cuMemcpyHtoD_v2_ptds = (cuMemcpyHtoD_func)optional_sym(cuda_handle, "cuMemcpyHtoD_v2_ptds");
+	real_cuMemcpyHtoDAsync_v2_ptsz = (cuMemcpyHtoDAsync_func)optional_sym(cuda_handle, "cuMemcpyHtoDAsync_v2_ptsz");
+	real_cuMemcpyDtoD_v2_ptds = (cuMemcpyDtoD_func)optional_sym(cuda_handle, "cuMemcpyDtoD_v2_ptds");
+	real_cuMemcpyDtoDAsync_v2_ptsz = (cuMemcpyDtoDAsync_func)optional_sym(cuda_handle, "cuMemcpyDtoDAsync_v2_ptsz");
 	real_cuLaunchKernelEx = (cuLaunchKernelEx_func)optional_sym(cuda_handle, "cuLaunchKernelEx");
 	real_cuLaunchKernelEx_ptsz = (cuLaunchKernelEx_func)optional_sym(cuda_handle, "cuLaunchKernelEx_ptsz");
 	real_cuLaunchCooperativeKernel = (cuLaunchCooperativeKernel_func)optional_sym(cuda_handle, "cuLaunchCooperativeKernel");
@@ -616,28 +635,9 @@ CUresult cuGetProcAddress(const char *symbol, void **pfn, int cudaVersion,
 		*pfn = (void *)(&cuGetProcAddress_v2);
 	} else if (strcmp(symbol, "cuInit") == 0) {
 		*pfn = (void *)(&cuInit);
-	} else if (strcmp(symbol, "cuLaunchKernel") == 0) {
-		*pfn = (void *)(&cuLaunchKernel);
-	} else if (strcmp(symbol, "cuMemcpy") == 0) {
-		*pfn = (void *)(&cuMemcpy);
-	} else if (strcmp(symbol, "cuMemcpyAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyAsync);
-	} else if (strcmp(symbol, "cuMemcpyDtoH") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoH);
-	} else if (strcmp(symbol, "cuMemcpyDtoHAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoHAsync);
-	} else if (strcmp(symbol, "cuMemcpyHtoD") == 0) {
-		*pfn = (void *)(&cuMemcpyHtoD);
-	} else if (strcmp(symbol, "cuMemcpyHtoDAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyHtoDAsync);
-	} else if (strcmp(symbol, "cuMemcpyDtoD") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoD);
-	} else if (strcmp(symbol, "cuMemcpyDtoDAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoDAsync);
 	} else {
 		result = real_cuGetProcAddress(symbol, pfn, cudaVersion, flags);
-		if (result == CUDA_SUCCESS)
-			*pfn = hook_for_real(symbol, *pfn);
+		*pfn = hook_proc(symbol, *pfn, &result);
 	}
 
 	return result;
@@ -680,29 +680,12 @@ CUresult cuGetProcAddress_v2(const char *symbol, void **pfn, int cudaVersion,
 		*pfn = (void *)(&cuGetProcAddress_v2);
 	} else if (strcmp(symbol, "cuInit") == 0) {
 		*pfn = (void *)(&cuInit);
-	} else if (strcmp(symbol, "cuLaunchKernel") == 0) {
-		*pfn = (void *)(&cuLaunchKernel);
-	} else if (strcmp(symbol, "cuMemcpy") == 0) {
-		*pfn = (void *)(&cuMemcpy);
-	} else if (strcmp(symbol, "cuMemcpyAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyAsync);
-	} else if (strcmp(symbol, "cuMemcpyDtoH") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoH);
-	} else if (strcmp(symbol, "cuMemcpyDtoHAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoHAsync);
-	} else if (strcmp(symbol, "cuMemcpyHtoD") == 0) {
-		*pfn = (void *)(&cuMemcpyHtoD);
-	} else if (strcmp(symbol, "cuMemcpyHtoDAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyHtoDAsync);
-	} else if (strcmp(symbol, "cuMemcpyDtoD") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoD);
-	} else if (strcmp(symbol, "cuMemcpyDtoDAsync") == 0) {
-		*pfn = (void *)(&cuMemcpyDtoDAsync);
 	} else {
 		result = real_cuGetProcAddress_v2(symbol, pfn, cudaVersion,
 				                  flags, symbolStatus);
-		if (result == CUDA_SUCCESS)
-			*pfn = hook_for_real(symbol, *pfn);
+		*pfn = hook_proc(symbol, *pfn, &result);
+		if (result == CUDA_SUCCESS && *pfn != NULL && symbolStatus != NULL)
+			*symbolStatus = CU_GET_PROC_ADDRESS_SUCCESS;
 	}
 
 	return result;
@@ -904,30 +887,54 @@ static void count_launch(void)
 	true_or_exit(pthread_mutex_unlock(&kcount_mutex) == 0);
 }
 
+static CUresult launch_kernel(cuLaunchKernel_func real, CUfunction f,
+	unsigned int gridDimX,
+	unsigned int gridDimY, unsigned int gridDimZ, unsigned int blockDimX,
+	unsigned int blockDimY, unsigned int blockDimZ,
+	unsigned int sharedMemBytes, CUstream hStream, void **kernelParams,
+	void **extra, CUstream query_stream)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	/* Return immediately if not initialized */
+	if (real == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	/* Captured, not run: no lock needed */
+	if (stream_is_capturing(query_stream))
+		return real(f, gridDimX, gridDimY, gridDimZ,
+			blockDimX, blockDimY, blockDimZ, sharedMemBytes, hStream,
+			kernelParams, extra);
+
+	continue_with_lock();
+	result = real(f, gridDimX, gridDimY, gridDimZ, blockDimX,
+		blockDimY, blockDimZ, sharedMemBytes, hStream, kernelParams, extra);
+	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuLaunchKernel));
+
+	count_launch();
+	return result;
+}
+
 CUresult cuLaunchKernel(CUfunction f, unsigned int gridDimX,
 	unsigned int gridDimY, unsigned int gridDimZ, unsigned int blockDimX,
 	unsigned int blockDimY, unsigned int blockDimZ,
 	unsigned int sharedMemBytes, CUstream hStream, void **kernelParams,
 	void **extra)
 {
-	CUresult result = CUDA_SUCCESS;
+	return launch_kernel(real_cuLaunchKernel, f, gridDimX, gridDimY,
+		gridDimZ, blockDimX, blockDimY, blockDimZ, sharedMemBytes, hStream,
+		kernelParams, extra, hStream);
+}
 
-	/* Return immediately if not initialized */
-	if (real_cuLaunchKernel == NULL) return CUDA_ERROR_NOT_INITIALIZED;
-
-	/* Captured, not run: no lock needed */
-	if (stream_is_capturing(hStream))
-		return real_cuLaunchKernel(f, gridDimX, gridDimY, gridDimZ,
-			blockDimX, blockDimY, blockDimZ, sharedMemBytes, hStream,
-			kernelParams, extra);
-
-	continue_with_lock();
-	result = real_cuLaunchKernel(f, gridDimX, gridDimY, gridDimZ, blockDimX,
-		blockDimY, blockDimZ, sharedMemBytes, hStream, kernelParams, extra);
-	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuLaunchKernel));
-
-	count_launch();
-	return result;
+/* Per-thread default stream variant: there, stream 0 is the thread's stream */
+CUresult cuLaunchKernel_ptsz(CUfunction f, unsigned int gridDimX,
+	unsigned int gridDimY, unsigned int gridDimZ, unsigned int blockDimX,
+	unsigned int blockDimY, unsigned int blockDimZ,
+	unsigned int sharedMemBytes, CUstream hStream, void **kernelParams,
+	void **extra)
+{
+	return launch_kernel(real_cuLaunchKernel_ptsz, f, gridDimX, gridDimY,
+		gridDimZ, blockDimX, blockDimY, blockDimZ, sharedMemBytes, hStream,
+		kernelParams, extra, hStream ? hStream : CU_STREAM_PER_THREAD);
 }
 
 
@@ -1057,6 +1064,118 @@ CUresult cuMemcpyDtoDAsync(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
 	continue_with_lock();
 	result = real_cuMemcpyDtoDAsync(dstDevice, srcDevice, ByteCount, hStream);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyDtoDAsync));
+
+	return result;
+}
+
+/* Per-thread default stream variants of the copies above */
+
+CUresult cuMemcpy_ptds(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpy_ptds == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpy_ptds(dst, src, ByteCount);
+	cuda_driver_check_error(result, "cuMemcpy_ptds");
+
+	return result;
+}
+
+CUresult cuMemcpyAsync_ptsz(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount,
+	CUstream hStream)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpyAsync_ptsz == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpyAsync_ptsz(dst, src, ByteCount, hStream);
+	cuda_driver_check_error(result, "cuMemcpyAsync_ptsz");
+
+	return result;
+}
+
+CUresult cuMemcpyDtoH_v2_ptds(void *dstHost, CUdeviceptr srcDevice, size_t ByteCount)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpyDtoH_v2_ptds == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpyDtoH_v2_ptds(dstHost, srcDevice, ByteCount);
+	cuda_driver_check_error(result, "cuMemcpyDtoH_v2_ptds");
+
+	return result;
+}
+
+CUresult cuMemcpyDtoHAsync_v2_ptsz(void *dstHost, CUdeviceptr srcDevice,
+	size_t ByteCount, CUstream hStream)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpyDtoHAsync_v2_ptsz == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpyDtoHAsync_v2_ptsz(dstHost, srcDevice, ByteCount, hStream);
+	cuda_driver_check_error(result, "cuMemcpyDtoHAsync_v2_ptsz");
+
+	return result;
+}
+
+CUresult cuMemcpyHtoD_v2_ptds(CUdeviceptr dstDevice, const void *srcHost,
+	size_t ByteCount)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpyHtoD_v2_ptds == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpyHtoD_v2_ptds(dstDevice, srcHost, ByteCount);
+	cuda_driver_check_error(result, "cuMemcpyHtoD_v2_ptds");
+
+	return result;
+}
+
+CUresult cuMemcpyHtoDAsync_v2_ptsz(CUdeviceptr dstDevice, const void *srcHost,
+	size_t ByteCount, CUstream hStream)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpyHtoDAsync_v2_ptsz == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpyHtoDAsync_v2_ptsz(dstDevice, srcHost, ByteCount, hStream);
+	cuda_driver_check_error(result, "cuMemcpyHtoDAsync_v2_ptsz");
+
+	return result;
+}
+
+CUresult cuMemcpyDtoD_v2_ptds(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
+	size_t ByteCount)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpyDtoD_v2_ptds == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpyDtoD_v2_ptds(dstDevice, srcDevice, ByteCount);
+	cuda_driver_check_error(result, "cuMemcpyDtoD_v2_ptds");
+
+	return result;
+}
+
+CUresult cuMemcpyDtoDAsync_v2_ptsz(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
+	size_t ByteCount, CUstream hStream)
+{
+	CUresult result = CUDA_SUCCESS;
+
+	if (real_cuMemcpyDtoDAsync_v2_ptsz == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+
+	continue_with_lock();
+	result = real_cuMemcpyDtoDAsync_v2_ptsz(dstDevice, srcDevice, ByteCount, hStream);
+	cuda_driver_check_error(result, "cuMemcpyDtoDAsync_v2_ptsz");
 
 	return result;
 }
@@ -1291,6 +1410,15 @@ CUresult cuStreamEndCapture_ptsz(CUstream hStream, CUgraph *phGraph)
 static void *get_variant_hook(const char *symbol)
 {
 	static const struct { const char *name; void *hook; } hooks[] = {
+		{"cuLaunchKernel_ptsz", (void *)cuLaunchKernel_ptsz},
+		{"cuMemcpy_ptds", (void *)cuMemcpy_ptds},
+		{"cuMemcpyAsync_ptsz", (void *)cuMemcpyAsync_ptsz},
+		{"cuMemcpyDtoH_v2_ptds", (void *)cuMemcpyDtoH_v2_ptds},
+		{"cuMemcpyDtoHAsync_v2_ptsz", (void *)cuMemcpyDtoHAsync_v2_ptsz},
+		{"cuMemcpyHtoD_v2_ptds", (void *)cuMemcpyHtoD_v2_ptds},
+		{"cuMemcpyHtoDAsync_v2_ptsz", (void *)cuMemcpyHtoDAsync_v2_ptsz},
+		{"cuMemcpyDtoD_v2_ptds", (void *)cuMemcpyDtoD_v2_ptds},
+		{"cuMemcpyDtoDAsync_v2_ptsz", (void *)cuMemcpyDtoDAsync_v2_ptsz},
 		{"cuLaunchKernelEx", (void *)cuLaunchKernelEx},
 		{"cuLaunchKernelEx_ptsz", (void *)cuLaunchKernelEx_ptsz},
 		{"cuLaunchCooperativeKernel", (void *)cuLaunchCooperativeKernel},
@@ -1314,12 +1442,68 @@ static void *get_variant_hook(const char *symbol)
 }
 
 /*
+ * Our legacy default stream version of a launch or copy function, by the name
+ * cuGetProcAddress() is asked for. Used if the driver's choice is unknown.
+ */
+static void *get_legacy_hook(const char *symbol)
+{
+	static const struct { const char *name; void *hook; } hooks[] = {
+		{"cuLaunchKernel", (void *)cuLaunchKernel},
+		{"cuMemcpy", (void *)cuMemcpy},
+		{"cuMemcpyAsync", (void *)cuMemcpyAsync},
+		{"cuMemcpyDtoH", (void *)cuMemcpyDtoH},
+		{"cuMemcpyDtoHAsync", (void *)cuMemcpyDtoHAsync},
+		{"cuMemcpyHtoD", (void *)cuMemcpyHtoD},
+		{"cuMemcpyHtoDAsync", (void *)cuMemcpyHtoDAsync},
+		{"cuMemcpyDtoD", (void *)cuMemcpyDtoD},
+		{"cuMemcpyDtoDAsync", (void *)cuMemcpyDtoDAsync},
+	};
+
+	for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++)
+		if (strcmp(symbol, hooks[i].name) == 0)
+			return hooks[i].hook;
+	return NULL;
+}
+
+/* Our version of what cuGetProcAddress() returned for symbol. */
+static void *hook_proc(const char *symbol, void *fn, CUresult *result)
+{
+	void *legacy = get_legacy_hook(symbol);
+
+	if (*result != CUDA_SUCCESS) {
+		if (legacy == NULL)
+			return fn;
+		*result = CUDA_SUCCESS;
+		return legacy;
+	}
+	return hook_for_real(symbol, fn);
+}
+
+/*
  * cuGetProcAddress() picks the variant (_v2, _ptsz) from the version and
  * flags. Map the real function it returned to our wrapper of that variant.
  */
 static void *hook_for_real(const char *symbol, void *fn)
 {
 	const struct { void *real; void *hook; } hooks[] = {
+		{(void *)real_cuLaunchKernel, (void *)cuLaunchKernel},
+		{(void *)real_cuMemcpy, (void *)cuMemcpy},
+		{(void *)real_cuMemcpyAsync, (void *)cuMemcpyAsync},
+		{(void *)real_cuMemcpyDtoH, (void *)cuMemcpyDtoH},
+		{(void *)real_cuMemcpyDtoHAsync, (void *)cuMemcpyDtoHAsync},
+		{(void *)real_cuMemcpyHtoD, (void *)cuMemcpyHtoD},
+		{(void *)real_cuMemcpyHtoDAsync, (void *)cuMemcpyHtoDAsync},
+		{(void *)real_cuMemcpyDtoD, (void *)cuMemcpyDtoD},
+		{(void *)real_cuMemcpyDtoDAsync, (void *)cuMemcpyDtoDAsync},
+		{(void *)real_cuLaunchKernel_ptsz, (void *)cuLaunchKernel_ptsz},
+		{(void *)real_cuMemcpy_ptds, (void *)cuMemcpy_ptds},
+		{(void *)real_cuMemcpyAsync_ptsz, (void *)cuMemcpyAsync_ptsz},
+		{(void *)real_cuMemcpyDtoH_v2_ptds, (void *)cuMemcpyDtoH_v2_ptds},
+		{(void *)real_cuMemcpyDtoHAsync_v2_ptsz, (void *)cuMemcpyDtoHAsync_v2_ptsz},
+		{(void *)real_cuMemcpyHtoD_v2_ptds, (void *)cuMemcpyHtoD_v2_ptds},
+		{(void *)real_cuMemcpyHtoDAsync_v2_ptsz, (void *)cuMemcpyHtoDAsync_v2_ptsz},
+		{(void *)real_cuMemcpyDtoD_v2_ptds, (void *)cuMemcpyDtoD_v2_ptds},
+		{(void *)real_cuMemcpyDtoDAsync_v2_ptsz, (void *)cuMemcpyDtoDAsync_v2_ptsz},
 		{(void *)real_cuLaunchKernelEx, (void *)cuLaunchKernelEx},
 		{(void *)real_cuLaunchKernelEx_ptsz, (void *)cuLaunchKernelEx_ptsz},
 		{(void *)real_cuLaunchCooperativeKernel, (void *)cuLaunchCooperativeKernel},
@@ -1339,7 +1523,11 @@ static void *hook_for_real(const char *symbol, void *fn)
 	for (size_t i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++)
 		if (fn != NULL && fn == hooks[i].real)
 			return hooks[i].hook;
-	if (get_variant_hook(symbol) != NULL)
+	if (get_legacy_hook(symbol) != NULL) {
+		log_debug("Unknown %s, using the legacy default stream", symbol);
+		return get_legacy_hook(symbol);
+	}
+	if (fn != NULL && get_variant_hook(symbol) != NULL)
 		log_warn("Can't hook %s, its work may break or bypass nvshare",
 			 symbol);
 	return fn;
