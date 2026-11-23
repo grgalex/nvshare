@@ -60,6 +60,17 @@ typedef struct CUgraphExec_st *CUgraphExec;
 typedef struct CUgraphEdgeData_st CUgraphEdgeData;
 typedef int CUstreamCaptureMode;
 typedef struct CUlaunchAttribute_st CUlaunchAttribute;
+typedef struct CUarray_st *CUarray;
+typedef struct CUDA_MEMCPY2D_st CUDA_MEMCPY2D;
+typedef struct CUDA_MEMCPY3D_st CUDA_MEMCPY3D;
+typedef struct CUDA_MEMCPY3D_PEER_st CUDA_MEMCPY3D_PEER;
+typedef struct CUDA_MEMCPY3D_BATCH_OP_st CUDA_MEMCPY3D_BATCH_OP;
+typedef struct CUmemcpyAttributes_st CUmemcpyAttributes;
+typedef struct CUmemDecompressParams_st CUmemDecompressParams;
+typedef struct CUmemLocation_st {
+	int type;
+	int id;
+} CUmemLocation;
 
 typedef struct CUlaunchConfig_st {
 	unsigned int gridDimX;

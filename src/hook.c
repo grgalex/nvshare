@@ -97,6 +97,55 @@ cuStreamEndCapture_func real_cuStreamEndCapture = NULL;
 cuStreamEndCapture_func real_cuStreamEndCapture_ptsz = NULL;
 cuStreamIsCapturing_func real_cuStreamIsCapturing = NULL;
 
+/*
+ * Functions that only need to wait for the GPU lock, as (name, suffix of
+ * its per-thread default stream variant, parameters, arguments).
+ */
+#define LOCKED_FUNCTIONS(X) \
+	X(cuMemsetD8_v2, _ptds, (CUdeviceptr dstDevice, unsigned char uc, size_t N), (dstDevice, uc, N)) \
+	X(cuMemsetD16_v2, _ptds, (CUdeviceptr dstDevice, unsigned short us, size_t N), (dstDevice, us, N)) \
+	X(cuMemsetD32_v2, _ptds, (CUdeviceptr dstDevice, unsigned int ui, size_t N), (dstDevice, ui, N)) \
+	X(cuMemsetD2D8_v2, _ptds, (CUdeviceptr dstDevice, size_t dstPitch, unsigned char uc, size_t Width, size_t Height), (dstDevice, dstPitch, uc, Width, Height)) \
+	X(cuMemsetD2D16_v2, _ptds, (CUdeviceptr dstDevice, size_t dstPitch, unsigned short us, size_t Width, size_t Height), (dstDevice, dstPitch, us, Width, Height)) \
+	X(cuMemsetD2D32_v2, _ptds, (CUdeviceptr dstDevice, size_t dstPitch, unsigned int ui, size_t Width, size_t Height), (dstDevice, dstPitch, ui, Width, Height)) \
+	X(cuMemsetD8Async, _ptsz, (CUdeviceptr dstDevice, unsigned char uc, size_t N, CUstream hStream), (dstDevice, uc, N, hStream)) \
+	X(cuMemsetD16Async, _ptsz, (CUdeviceptr dstDevice, unsigned short us, size_t N, CUstream hStream), (dstDevice, us, N, hStream)) \
+	X(cuMemsetD32Async, _ptsz, (CUdeviceptr dstDevice, unsigned int ui, size_t N, CUstream hStream), (dstDevice, ui, N, hStream)) \
+	X(cuMemsetD2D8Async, _ptsz, (CUdeviceptr dstDevice, size_t dstPitch, unsigned char uc, size_t Width, size_t Height, CUstream hStream), (dstDevice, dstPitch, uc, Width, Height, hStream)) \
+	X(cuMemsetD2D16Async, _ptsz, (CUdeviceptr dstDevice, size_t dstPitch, unsigned short us, size_t Width, size_t Height, CUstream hStream), (dstDevice, dstPitch, us, Width, Height, hStream)) \
+	X(cuMemsetD2D32Async, _ptsz, (CUdeviceptr dstDevice, size_t dstPitch, unsigned int ui, size_t Width, size_t Height, CUstream hStream), (dstDevice, dstPitch, ui, Width, Height, hStream)) \
+	X(cuMemcpy2D_v2, _ptds, (const CUDA_MEMCPY2D *pCopy), (pCopy)) \
+	X(cuMemcpy2DUnaligned_v2, _ptds, (const CUDA_MEMCPY2D *pCopy), (pCopy)) \
+	X(cuMemcpy2DAsync_v2, _ptsz, (const CUDA_MEMCPY2D *pCopy, CUstream hStream), (pCopy, hStream)) \
+	X(cuMemcpy3D_v2, _ptds, (const CUDA_MEMCPY3D *pCopy), (pCopy)) \
+	X(cuMemcpy3DAsync_v2, _ptsz, (const CUDA_MEMCPY3D *pCopy, CUstream hStream), (pCopy, hStream)) \
+	X(cuMemcpy3DPeer, _ptds, (const CUDA_MEMCPY3D_PEER *pCopy), (pCopy)) \
+	X(cuMemcpy3DPeerAsync, _ptsz, (const CUDA_MEMCPY3D_PEER *pCopy, CUstream hStream), (pCopy, hStream)) \
+	X(cuMemcpyPeer, _ptds, (CUdeviceptr dstDevice, CUcontext dstContext, CUdeviceptr srcDevice, CUcontext srcContext, size_t ByteCount), (dstDevice, dstContext, srcDevice, srcContext, ByteCount)) \
+	X(cuMemcpyPeerAsync, _ptsz, (CUdeviceptr dstDevice, CUcontext dstContext, CUdeviceptr srcDevice, CUcontext srcContext, size_t ByteCount, CUstream hStream), (dstDevice, dstContext, srcDevice, srcContext, ByteCount, hStream)) \
+	X(cuMemcpyAtoH_v2, _ptds, (void *dstHost, CUarray srcArray, size_t srcOffset, size_t ByteCount), (dstHost, srcArray, srcOffset, ByteCount)) \
+	X(cuMemcpyAtoHAsync_v2, _ptsz, (void *dstHost, CUarray srcArray, size_t srcOffset, size_t ByteCount, CUstream hStream), (dstHost, srcArray, srcOffset, ByteCount, hStream)) \
+	X(cuMemcpyHtoA_v2, _ptds, (CUarray dstArray, size_t dstOffset, const void *srcHost, size_t ByteCount), (dstArray, dstOffset, srcHost, ByteCount)) \
+	X(cuMemcpyHtoAAsync_v2, _ptsz, (CUarray dstArray, size_t dstOffset, const void *srcHost, size_t ByteCount, CUstream hStream), (dstArray, dstOffset, srcHost, ByteCount, hStream)) \
+	X(cuMemcpyAtoD_v2, _ptds, (CUdeviceptr dstDevice, CUarray srcArray, size_t srcOffset, size_t ByteCount), (dstDevice, srcArray, srcOffset, ByteCount)) \
+	X(cuMemcpyDtoA_v2, _ptds, (CUarray dstArray, size_t dstOffset, CUdeviceptr srcDevice, size_t ByteCount), (dstArray, dstOffset, srcDevice, ByteCount)) \
+	X(cuMemcpyAtoA_v2, _ptds, (CUarray dstArray, size_t dstOffset, CUarray srcArray, size_t srcOffset, size_t ByteCount), (dstArray, dstOffset, srcArray, srcOffset, ByteCount)) \
+	X(cuMemPrefetchAsync, _ptsz, (CUdeviceptr devPtr, size_t count, CUdevice dstDevice, CUstream hStream), (devPtr, count, dstDevice, hStream)) \
+	X(cuMemPrefetchAsync_v2, _ptsz, (CUdeviceptr devPtr, size_t count, CUmemLocation location, unsigned int flags, CUstream hStream), (devPtr, count, location, flags, hStream)) \
+	X(cuMemcpyBatchAsync, _ptsz, (CUdeviceptr *dsts, CUdeviceptr *srcs, size_t *sizes, size_t count, CUmemcpyAttributes *attrs, size_t *attrsIdxs, size_t numAttrs, size_t *failIdx, CUstream hStream), (dsts, srcs, sizes, count, attrs, attrsIdxs, numAttrs, failIdx, hStream)) \
+	X(cuMemcpy3DBatchAsync, _ptsz, (size_t numOps, CUDA_MEMCPY3D_BATCH_OP *opList, size_t *failIdx, unsigned long long flags, CUstream hStream), (numOps, opList, failIdx, flags, hStream)) \
+	X(cuMemcpyBatchAsync_v2, _ptsz, (CUdeviceptr *dsts, CUdeviceptr *srcs, size_t *sizes, size_t count, CUmemcpyAttributes *attrs, size_t *attrsIdxs, size_t numAttrs, CUstream hStream), (dsts, srcs, sizes, count, attrs, attrsIdxs, numAttrs, hStream)) \
+	X(cuMemcpy3DBatchAsync_v2, _ptsz, (size_t numOps, CUDA_MEMCPY3D_BATCH_OP *opList, unsigned long long flags, CUstream hStream), (numOps, opList, flags, hStream)) \
+	X(cuMemPrefetchBatchAsync, _ptsz, (CUdeviceptr *dptrs, size_t *sizes, size_t count, CUmemLocation *prefetchLocs, size_t *prefetchLocIdxs, size_t numPrefetchLocs, unsigned long long flags, CUstream hStream), (dptrs, sizes, count, prefetchLocs, prefetchLocIdxs, numPrefetchLocs, flags, hStream)) \
+	X(cuMemDiscardBatchAsync, _ptsz, (CUdeviceptr *dptrs, size_t *sizes, size_t count, unsigned long long flags, CUstream hStream), (dptrs, sizes, count, flags, hStream)) \
+	X(cuMemDiscardAndPrefetchBatchAsync, _ptsz, (CUdeviceptr *dptrs, size_t *sizes, size_t count, CUmemLocation *prefetchLocs, size_t *prefetchLocIdxs, size_t numPrefetchLocs, unsigned long long flags, CUstream hStream), (dptrs, sizes, count, prefetchLocs, prefetchLocIdxs, numPrefetchLocs, flags, hStream)) \
+	X(cuMemBatchDecompressAsync, _ptsz, (CUmemDecompressParams *paramsArray, size_t count, unsigned int flags, size_t *errorIndex, CUstream stream), (paramsArray, count, flags, errorIndex, stream))
+
+#define LOCKED_REAL(name, params) static CUresult (*real_##name) params = NULL;
+#define LOCKED_REALS(name, suffix, params, args) \
+	LOCKED_REAL(name, params) LOCKED_REAL(name##suffix, params)
+LOCKED_FUNCTIONS(LOCKED_REALS)
+
 /* Number of open stream captures. Syncing while one is open breaks it (#28). */
 pthread_mutex_t capture_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t capture_cv = PTHREAD_COND_INITIALIZER;
@@ -318,6 +367,11 @@ static void bootstrap_cuda(void)
 		log_fatal("%s", error);
 
 	/* Optional: older drivers lack some of these. */
+#define LOAD_LOCKED(name) \
+	real_##name = (__typeof__(real_##name))optional_sym(cuda_handle, #name);
+#define LOAD_LOCKED_PAIR(name, suffix, params, args) \
+	LOAD_LOCKED(name) LOAD_LOCKED(name##suffix)
+	LOCKED_FUNCTIONS(LOAD_LOCKED_PAIR)
 	real_cuLaunchKernel_ptsz = (cuLaunchKernel_func)optional_sym(cuda_handle, "cuLaunchKernel_ptsz");
 	real_cuMemcpy_ptds = (cuMemcpy_func)optional_sym(cuda_handle, "cuMemcpy_ptds");
 	real_cuMemcpyAsync_ptsz = (cuMemcpyAsync_func)optional_sym(cuda_handle, "cuMemcpyAsync_ptsz");
@@ -1217,6 +1271,21 @@ CUresult cuMemcpyDtoDAsync_v2_ptsz(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
 	return result;
 }
 
+#define LOCKED_WRAPPER(name, params, args) \
+CUresult name params \
+{ \
+	CUresult result; \
+\
+	if (real_##name == NULL) return CUDA_ERROR_NOT_INITIALIZED; \
+	continue_with_lock(); \
+	result = real_##name args; \
+	cuda_driver_check_error(result, #name); \
+	return result; \
+}
+#define LOCKED_WRAPPERS(name, suffix, params, args) \
+	LOCKED_WRAPPER(name, params, args) LOCKED_WRAPPER(name##suffix, params, args)
+LOCKED_FUNCTIONS(LOCKED_WRAPPERS)
+
 static CUresult launch_ex(cuLaunchKernelEx_func real, const CUlaunchConfig *config,
 	CUfunction f, void **kernelParams, void **extra, CUstream query_stream)
 {
@@ -1456,6 +1525,9 @@ static void *get_variant_hook(const char *symbol)
 		{"cuMemcpyHtoDAsync_v2_ptsz", (void *)cuMemcpyHtoDAsync_v2_ptsz},
 		{"cuMemcpyDtoD_v2_ptds", (void *)cuMemcpyDtoD_v2_ptds},
 		{"cuMemcpyDtoDAsync_v2_ptsz", (void *)cuMemcpyDtoDAsync_v2_ptsz},
+#define LOCKED_NAME(name) {#name, (void *)name},
+#define LOCKED_NAMES(name, suffix, params, args) LOCKED_NAME(name) LOCKED_NAME(name##suffix)
+		LOCKED_FUNCTIONS(LOCKED_NAMES)
 		{"cuLaunchKernelEx", (void *)cuLaunchKernelEx},
 		{"cuLaunchKernelEx_ptsz", (void *)cuLaunchKernelEx_ptsz},
 		{"cuLaunchCooperativeKernel", (void *)cuLaunchCooperativeKernel},
@@ -1541,6 +1613,9 @@ static void *hook_for_real(const char *symbol, void *fn)
 		{(void *)real_cuMemcpyHtoDAsync_v2_ptsz, (void *)cuMemcpyHtoDAsync_v2_ptsz},
 		{(void *)real_cuMemcpyDtoD_v2_ptds, (void *)cuMemcpyDtoD_v2_ptds},
 		{(void *)real_cuMemcpyDtoDAsync_v2_ptsz, (void *)cuMemcpyDtoDAsync_v2_ptsz},
+#define LOCKED_PTR(name) {(void *)real_##name, (void *)name},
+#define LOCKED_PTRS(name, suffix, params, args) LOCKED_PTR(name) LOCKED_PTR(name##suffix)
+		LOCKED_FUNCTIONS(LOCKED_PTRS)
 		{(void *)real_cuLaunchKernelEx, (void *)cuLaunchKernelEx},
 		{(void *)real_cuLaunchKernelEx_ptsz, (void *)cuLaunchKernelEx_ptsz},
 		{(void *)real_cuLaunchCooperativeKernel, (void *)cuLaunchCooperativeKernel},

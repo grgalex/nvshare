@@ -2,6 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
+- Memsets, 2D/3D, peer, array and batched copies, prefetches, discards and decompressions wait for the GPU lock too.
 - Looking up a driver function that the driver lacks now finds nothing, like without nvshare, so applications can fall back to what the driver has (#18).
 - Fix `cudaGetDriverEntryPoint()` with CUDA 12 runtimes: it now reports a missing symbol through its status, like without nvshare, instead of failing.
 - Applications built for the per-thread default stream (e.g., `nvcc --default-stream per-thread`) keep it under nvshare, and their launches and copies wait for the GPU lock.
