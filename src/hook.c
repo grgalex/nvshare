@@ -565,6 +565,25 @@ static int called_from_libcuda(const void *caller)
 	return info.dli_fbase == libcuda_base;
 }
 
+/*
+ * Our hook for symbol, or NULL, with dlerror() set, if the driver lacks it
+ * (#18). Before initialization, look at libcuda if it's loaded.
+ */
+static void *hook_if_driver_has(const char *symbol, void *hook)
+{
+	static void *loaded_libcuda;
+	void *handle = libcuda_handle;
+
+	if (handle == NULL) {
+		if (loaded_libcuda == NULL)
+			loaded_libcuda = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD);
+		handle = loaded_libcuda;
+	}
+	if (handle == NULL)
+		return hook;
+	return real_dlsym_225(handle, symbol) != NULL ? hook : NULL;
+}
+
 /* Use our libcuda handle: RTLD_DEFAULT would find our preloaded wrapper. */
 void *dlsym_225(void *handle, const char *symbol)
 {
@@ -574,7 +593,7 @@ void *dlsym_225(void *handle, const char *symbol)
 		return real_dlsym_225(handle, symbol);
 	if (called_from_libcuda(__builtin_return_address(0)))
 		return real_dlsym_225(libcuda_handle, symbol);
-	return hook;
+	return hook_if_driver_has(symbol, hook);
 }
 
 void *dlsym_234(void *handle, const char *symbol)
@@ -585,7 +604,7 @@ void *dlsym_234(void *handle, const char *symbol)
 		return real_dlsym_234(handle, symbol);
 	if (called_from_libcuda(__builtin_return_address(0)))
 		return real_dlsym_234(libcuda_handle, symbol);
-	return hook;
+	return hook_if_driver_has(symbol, hook);
 }
 
 
@@ -647,7 +666,8 @@ CUresult cuGetProcAddress(const char *symbol, void **pfn, int cudaVersion,
 		*pfn = (void *)(&cuMemGetInfo);
 	} else if (strcmp(symbol, "cuGetProcAddress") == 0) {
 		*pfn = get_proc_address_hook(cudaVersion, flags);
-	} else if (strcmp(symbol, "cuGetProcAddress_v2") == 0) {
+	} else if (strcmp(symbol, "cuGetProcAddress_v2") == 0 &&
+		   real_cuGetProcAddress_v2 != NULL) {
 		*pfn = (void *)(&cuGetProcAddress_v2);
 	} else if (strcmp(symbol, "cuInit") == 0) {
 		*pfn = (void *)(&cuInit);
@@ -692,7 +712,8 @@ CUresult cuGetProcAddress_v2(const char *symbol, void **pfn, int cudaVersion,
 		*pfn = (void *)(&cuMemGetInfo);
 	} else if (strcmp(symbol, "cuGetProcAddress") == 0) {
 		*pfn = get_proc_address_hook(cudaVersion, flags);
-	} else if (strcmp(symbol, "cuGetProcAddress_v2") == 0) {
+	} else if (strcmp(symbol, "cuGetProcAddress_v2") == 0 &&
+		   real_cuGetProcAddress_v2 != NULL) {
 		*pfn = (void *)(&cuGetProcAddress_v2);
 	} else if (strcmp(symbol, "cuInit") == 0) {
 		*pfn = (void *)(&cuInit);

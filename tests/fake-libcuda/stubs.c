@@ -16,6 +16,7 @@
  *
  * Fake libcuda for tests that need no GPU: every symbol libnvshare resolves,
  * as weak no-ops. A test overrides a symbol by defining it in its own file.
+ * With FAKE_CUDA_OLD_DRIVER defined, it lacks the functions of newer drivers.
  */
 
 #define _GNU_SOURCE
@@ -61,7 +62,10 @@ WEAK int cuMemAllocManaged(void) { return 0; }
 WEAK int cuMemFree_v2(void) { return 0; }
 WEAK int cuCtxSetCurrent(void) { return 0; }
 WEAK int cuCtxGetCurrent(void) { return 0; }
+WEAK int cuMemAlloc_v2(void) { return 0; }
+#ifndef FAKE_CUDA_OLD_DRIVER
 WEAK int cuLaunchKernelEx(void) { return 0; }
+#endif
 WEAK int cuLaunchCooperativeKernel(void) { return 0; }
 COUNTED(cuLaunchKernel)
 COUNTED(cuLaunchKernel_ptsz)
@@ -81,8 +85,10 @@ COUNTED(cuMemcpyDtoD_v2)
 COUNTED(cuMemcpyDtoD_v2_ptds)
 COUNTED(cuMemcpyDtoDAsync_v2)
 COUNTED(cuMemcpyDtoDAsync_v2_ptsz)
+#ifndef FAKE_CUDA_OLD_DRIVER
 COUNTED(cuGraphLaunch)
 COUNTED(cuGraphLaunch_ptsz)
+#endif
 
 /* One capture at a time. Like the real driver, a sync during it fails (900)
  * and invalidates it. The stream right after the origin stream has joined
@@ -137,8 +143,8 @@ static int unknown_function(void) { return 0; }
  * set, return a function libnvshare doesn't know instead; with
  * FAKE_CUDA_FAIL_PROCS, fail.
  */
-WEAK int cuGetProcAddress_v2(const char *symbol, void **pfn, int version,
-			     unsigned long long flags, int *status)
+static int get_proc_address(const char *symbol, void **pfn, int version,
+			    unsigned long long flags, int *status)
 {
 	static const char *suffixes[] = {"_v2_ptsz", "_v2_ptds", "_ptsz", "_ptds", "_v2", ""};
 	const char **suffix = (flags & 2) ? suffixes : suffixes + 4;
@@ -167,12 +173,20 @@ WEAK int cuGetProcAddress_v2(const char *symbol, void **pfn, int version,
 	return 0;
 }
 
+#ifndef FAKE_CUDA_OLD_DRIVER
+WEAK int cuGetProcAddress_v2(const char *symbol, void **pfn, int version,
+			     unsigned long long flags, int *status)
+{
+	return get_proc_address(symbol, pfn, version, flags, status);
+}
+#endif
+
 /* Like the real driver: an unknown symbol is an error, and *pfn is untouched */
 WEAK int cuGetProcAddress(const char *symbol, void **pfn, int version,
 			  unsigned long long flags)
 {
 	void *fn;
-	int ret = cuGetProcAddress_v2(symbol, &fn, version, flags, NULL);
+	int ret = get_proc_address(symbol, &fn, version, flags, NULL);
 
 	if (ret == 0 && fn == NULL)
 		ret = 500; /* CUDA_ERROR_NOT_FOUND */

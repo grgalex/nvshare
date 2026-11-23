@@ -583,11 +583,11 @@ kubectl delete -f https://raw.githubusercontent.com/grgalex/nvshare/main/kuberne
 
 Latest changes (0.2.0, unreleased):
 
+- Looking up a driver function that the driver lacks now finds nothing, like without nvshare, so applications can fall back to what the driver has (#18).
 - Fix `cudaGetDriverEntryPoint()` with CUDA 12 runtimes: it now reports a missing symbol through its status, like without nvshare, instead of failing.
 - Applications built for the per-thread default stream (e.g., `nvcc --default-stream per-thread`) keep it under nvshare, and their launches and copies wait for the GPU lock.
 - Fix crashes of applications that use CUDA graphs, such as Ollama and PyTorch, and make graph launches wait for the GPU lock like kernel launches (#28).
 - Make kernels launched with `cuLaunchKernelEx()` or `cuLaunchCooperativeKernel()` wait for the GPU lock too.
-- Fix a deadlock at startup with drivers whose `cuInit()` looks up its own symbols (#27).
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
