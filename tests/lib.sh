@@ -80,8 +80,10 @@ build_nvshare() {
 	fi
 	require gcc make
 	cp -r "$NVSHARE_ROOT/src" "$TEST_TMP/src"
-	if ! make -C "$TEST_TMP/src" libnvshare.so nvshare-scheduler \
-	     nvsharectl >"$TEST_TMP/build.log" 2>&1; then
+	# Objects copied from a build in src/ would look newer than the sources
+	if ! make -C "$TEST_TMP/src" clean >"$TEST_TMP/build.log" 2>&1 ||
+	   ! make -C "$TEST_TMP/src" libnvshare.so nvshare-scheduler \
+	     nvsharectl >>"$TEST_TMP/build.log" 2>&1; then
 		cat "$TEST_TMP/build.log"
 		die "build failed"
 	fi
