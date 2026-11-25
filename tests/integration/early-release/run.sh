@@ -24,9 +24,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 
 build_nvshare
 build_fake_libcuda "$HERE/capture.c"
+mv "$TEST_TMP/libnvidia-ml.so.1" "$TEST_TMP/nvml-broken.so"
 build_fake_nvml
-gcc -O2 -Wall -Wextra -o "$TEST_TMP/app" "$HERE/app.c" -L"$TEST_TMP" -lcuda
 mv "$TEST_TMP/libnvidia-ml.so.1" "$TEST_TMP/nvml.so"
+gcc -O2 -Wall -Wextra -o "$TEST_TMP/app" "$HERE/app.c" -L"$TEST_TMP" -lcuda
 start_scheduler
 
 # run_app NAME ARGS...: run the app, return its status.
@@ -41,7 +42,7 @@ for path in nvml fallback; do
 	if [ "$path" = nvml ]; then
 		cp "$TEST_TMP/nvml.so" "$TEST_TMP/libnvidia-ml.so.1"
 	else
-		rm "$TEST_TMP/libnvidia-ml.so.1"
+		cp "$TEST_TMP/nvml-broken.so" "$TEST_TMP/libnvidia-ml.so.1"
 	fi
 	run_app "idle-$path" idle 10 &
 	idle=$!
@@ -51,6 +52,11 @@ for path in nvml fallback; do
 	cat "$TEST_TMP/waiter-$path.log"
 	secs=$(sed -n 's/^lock after \([0-9]*\) s$/\1/p' "$TEST_TMP/waiter-$path.log")
 	check "$path: an idle client releases the lock early (${secs}s)" [ "${secs:-99}" -lt 9 ]
+	if [ "$path" = nvml ]; then
+		check "nvml: uses NVML" not_grep "nvmlInit failed" "$TEST_TMP/idle-$path.log"
+	else
+		check "fallback: works without NVML" grep -q "nvmlInit failed" "$TEST_TMP/idle-$path.log"
+	fi
 done
 
 cp "$TEST_TMP/nvml.so" "$TEST_TMP/libnvidia-ml.so.1"

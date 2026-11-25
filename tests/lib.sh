@@ -89,18 +89,21 @@ build_nvshare() {
 }
 
 # build_fake_libcuda [FILE.c...]: build $TEST_TMP/libcuda.so{,.1} from the
-# shared stubs plus the given files, which override stubs they redefine.
+# shared stubs plus the given files, which override stubs they redefine. Also
+# a broken NVML, so that the host's real one, if any, isn't used.
 build_fake_libcuda() {
 	gcc -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libcuda.so.1 \
 		-o "$TEST_TMP/libcuda.so.1" "$TESTS_DIR/fake-libcuda/stubs.c" "$@" \
 		-ldl -lpthread
 	ln -s libcuda.so.1 "$TEST_TMP/libcuda.so"
+	build_fake_nvml -DFAKE_NVML_BROKEN
 }
 
-# build_fake_nvml: build $TEST_TMP/libnvidia-ml.so.1, an idle GPU.
+# build_fake_nvml [-DFAKE_NVML_BROKEN]: build $TEST_TMP/libnvidia-ml.so.1, an
+# idle GPU, or one whose NVML fails to initialize.
 build_fake_nvml() {
 	gcc -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libnvidia-ml.so.1 \
-		-o "$TEST_TMP/libnvidia-ml.so.1" "$TESTS_DIR/fake-libcuda/nvml.c"
+		-o "$TEST_TMP/libnvidia-ml.so.1" "$TESTS_DIR/fake-libcuda/nvml.c" "$@"
 }
 
 start_scheduler() {
