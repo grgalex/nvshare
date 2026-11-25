@@ -40,9 +40,6 @@
 #define cuMemcpyDtoHAsync           cuMemcpyDtoHAsync_v2
 #define cuMemcpyDtoDAsync           cuMemcpyDtoDAsync_v2
 
-#define nvmlInit                    nvmlInit_v2
-#define nvmlDeviceGetHandleByIndex  nvmlDeviceGetHandleByIndex_v2
-
 #include <stdint.h>
 
 typedef uint64_t cuuint64_t;
@@ -92,7 +89,6 @@ typedef enum CUstreamCaptureStatus_enum {
 } CUstreamCaptureStatus;
 
 #define CU_STREAM_PER_THREAD ((CUstream)0x2)
-typedef struct nvmlDevice_st* nvmlDevice_t;
 
 typedef enum cuda_drv_error_enum {
 	CUDA_SUCCESS               = 0,
@@ -119,28 +115,12 @@ typedef enum CUdriverProcAddressQueryResult_enum {
 	CU_GET_PROC_ADDRESS_VERSION_NOT_SUFFICIENT = 2
 } CUdriverProcAddressQueryResult;
 
-typedef enum nvmlReturn_t_enum {
-	NVML_SUCCESS = 0,
-	NVML_ERROR_UNKNOWN = 999
-} nvmlReturn_t;
 
 /*
  * Utilization information for a device.
  * Each sample period may be between 1 second and 1/6 second, depending on
  * the GPU being queried.
  */
-typedef struct nvmlUtilization_st {
-	/*
-	 * Percent of time over the past sample period during which one or more
-	 * kernels was executing on the GPU.
-	 */
-	unsigned int gpu;
-	/*
-	 * Percent of time over the past sample period during which global
-	 * (device) memory was being read or written
-	 */
-	unsigned int memory;
-} nvmlUtilization_t;
 
 /* typedefs for CUDA functions, to make hooking code cleaner */
 typedef CUresult (*cuGetProcAddress_func)(const char *symbol, void **pfn,
@@ -196,12 +176,6 @@ typedef CUresult (*cuStreamBeginCaptureToGraph_func)(CUstream hStream,
 typedef CUresult (*cuStreamEndCapture_func)(CUstream hStream, CUgraph *phGraph);
 typedef CUresult (*cuStreamIsCapturing_func)(CUstream hStream,
 	CUstreamCaptureStatus *captureStatus);
-
-typedef nvmlReturn_t (*nvmlDeviceGetUtilizationRates_func)(nvmlDevice_t device,
-	nvmlUtilization_t *utilization);
-typedef nvmlReturn_t (*nvmlInit_func)(void);
-typedef nvmlReturn_t (*nvmlDeviceGetHandleByIndex_func)(unsigned int index,
-	nvmlDevice_t *device);
 
 
 /* Hooked CUDA functions */
@@ -260,13 +234,7 @@ extern cuMemcpyDtoDAsync_func real_cuMemcpyDtoDAsync;
 
 extern void cuda_driver_check_error(CUresult err, const char *func_name);
 
-/* NVML functions used to monitor the GPU utilization rate. */
-extern nvmlDeviceGetUtilizationRates_func real_nvmlDeviceGetUtilizationRates;
-extern nvmlInit_func real_nvmlInit;
-extern nvmlDeviceGetHandleByIndex_func real_nvmlDeviceGetHandleByIndex;
 extern CUcontext cuda_ctx;
-
-extern int nvml_ok;
 
 #endif /* _CUDA_DEFS_H */
 

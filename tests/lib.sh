@@ -101,8 +101,9 @@ build_fake_libcuda() {
 	build_fake_nvml -DFAKE_NVML_BROKEN
 }
 
-# build_fake_nvml [-DFAKE_NVML_BROKEN]: build $TEST_TMP/libnvidia-ml.so.1, an
-# idle GPU, or one whose NVML fails to initialize.
+# build_fake_nvml [-DFAKE_NVML_BUSY|-DFAKE_NVML_BROKEN]: build
+# $TEST_TMP/libnvidia-ml.so.1, an idle GPU, a busy one, or one whose NVML fails
+# to initialize.
 build_fake_nvml() {
 	gcc -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libnvidia-ml.so.1 \
 		-o "$TEST_TMP/libnvidia-ml.so.1" "$TESTS_DIR/fake-libcuda/nvml.c" "$@"

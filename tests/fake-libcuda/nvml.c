@@ -14,8 +14,9 @@
  * limitations under the License.
  *
  *
- * Fake libnvidia-ml.so.1: one GPU that always reports 0% utilization. With
- * FAKE_NVML_BROKEN defined, initialization fails, as if there were no NVML.
+ * Fake libnvidia-ml.so.1: one GPU that always reports 0% utilization, or 100%
+ * with FAKE_NVML_BUSY defined. With FAKE_NVML_BROKEN defined, initialization
+ * fails, as if there were no NVML.
  */
 
 typedef struct {
@@ -39,7 +40,11 @@ int nvmlDeviceGetHandleByIndex_v2(unsigned int index, void **device)
 int nvmlDeviceGetUtilizationRates(void *device, nvmlUtilization_t *util)
 {
 	(void)device;
+#ifdef FAKE_NVML_BUSY
+	util->gpu = 100;
+#else
 	util->gpu = 0;
+#endif
 	util->memory = 0;
 	return 0;
 }

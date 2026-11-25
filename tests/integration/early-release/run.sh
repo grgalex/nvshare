@@ -25,8 +25,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 build_nvshare
 build_fake_libcuda "$HERE/capture.c"
 mv "$TEST_TMP/libnvidia-ml.so.1" "$TEST_TMP/nvml-broken.so"
-build_fake_nvml
-mv "$TEST_TMP/libnvidia-ml.so.1" "$TEST_TMP/nvml.so"
+build_fake_nvml -DFAKE_NVML_BUSY
+mv "$TEST_TMP/libnvidia-ml.so.1" "$TEST_TMP/nvml-busy.so"
 gcc -O2 -Wall -Wextra -o "$TEST_TMP/app" "$HERE/app.c" -L"$TEST_TMP" -lcuda
 start_scheduler
 
@@ -38,28 +38,20 @@ run_app() {
 
 # A long TQ: the waiting client gets the lock quickly only through early release.
 "$NVSHARE_BIN/nvsharectl" -T 60
-for path in nvml fallback; do
-	if [ "$path" = nvml ]; then
-		cp "$TEST_TMP/nvml.so" "$TEST_TMP/libnvidia-ml.so.1"
-	else
-		cp "$TEST_TMP/nvml-broken.so" "$TEST_TMP/libnvidia-ml.so.1"
-	fi
-	run_app "idle-$path" idle 10 &
+# Whether NVML exists, or says the GPU is busy, doesn't matter.
+for nvml in broken busy; do
+	cp "$TEST_TMP/nvml-$nvml.so" "$TEST_TMP/libnvidia-ml.so.1"
+	run_app "idle-$nvml" idle 10 &
 	idle=$!
 	sleep 1
-	run_app "waiter-$path" idle 0
+	run_app "waiter-$nvml" idle 0
 	wait "$idle"
-	cat "$TEST_TMP/waiter-$path.log"
-	secs=$(sed -n 's/^lock after \([0-9]*\) s$/\1/p' "$TEST_TMP/waiter-$path.log")
-	check "$path: an idle client releases the lock early (${secs}s)" [ "${secs:-99}" -lt 9 ]
-	if [ "$path" = nvml ]; then
-		check "nvml: uses NVML" not_grep "nvmlInit failed" "$TEST_TMP/idle-$path.log"
-	else
-		check "fallback: works without NVML" grep -q "nvmlInit failed" "$TEST_TMP/idle-$path.log"
-	fi
+	cat "$TEST_TMP/waiter-$nvml.log"
+	secs=$(sed -n 's/^lock after \([0-9]*\) s$/\1/p' "$TEST_TMP/waiter-$nvml.log")
+	check "nvml $nvml: an idle client releases the lock early (${secs}s)" [ "${secs:-99}" -lt 9 ]
 done
 
-cp "$TEST_TMP/nvml.so" "$TEST_TMP/libnvidia-ml.so.1"
+cp "$TEST_TMP/nvml-busy.so" "$TEST_TMP/libnvidia-ml.so.1"
 "$NVSHARE_BIN/nvsharectl" -T 1
 rc=0
 run_app race race &

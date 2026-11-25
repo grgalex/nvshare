@@ -20,6 +20,7 @@
 #include <pthread.h>
 
 extern void continue_with_lock(void);
+extern void submit_done(void);
 extern pthread_mutex_t capture_mutex;
 extern pthread_cond_t capture_cv;
 extern int active_captures;

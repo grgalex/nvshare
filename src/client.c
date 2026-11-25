@@ -43,18 +43,35 @@ pthread_t client_tid;
 pthread_t release_early_thread_tid;
 pthread_mutex_t global_mutex;
 pthread_cond_t own_lock_cv;
-pthread_cond_t release_early_cv;
+static pthread_cond_t release_early_cv;
 sem_t got_initial_sched_status;
 struct message req_lock_msg = {0};
 CUcontext cuda_ctx;
 int rsock;
 int scheduler_on;
-int release_early_check_interval = 5;
 int own_lock;
 int need_lock;
-int did_work;
 uint64_t nvshare_client_id;
 char nvscheduler_socket_path[NVSHARE_SOCK_PATH_MAX];
+
+/*
+ * Early release: give the lock back once we've submitted nothing for
+ * idle_ns and our work on the GPU has finished.
+ */
+#define ENV_NVSHARE_EARLY_RELEASE_SECONDS "NVSHARE_EARLY_RELEASE_SECONDS"
+#define BUSY_SYNC_NS 10000000ULL /* A sync this long waited for our work */
+static uint64_t idle_ns = 5000000000ULL;
+static int inflight;		/* Submissions past the lock, not done yet */
+static uint64_t submit_gen;	/* Submissions past the lock, ever */
+static uint64_t last_submit_ns;
+
+static uint64_t now_ns(void)
+{
+	struct timespec ts;
+
+	true_or_exit(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
 
 
 static void cuda_sync_context(void) {
@@ -99,11 +116,17 @@ void continue_with_lock(void)
 		true_or_exit(pthread_cond_wait(&own_lock_cv, &global_mutex) == 0);
 	}
 
-	/* We did something. Reset the early release timer. */
-	did_work = 1;
-	true_or_exit(pthread_cond_broadcast(&release_early_cv) == 0);
+	__atomic_add_fetch(&inflight, 1, __ATOMIC_SEQ_CST);
+	submit_gen++;
 
 	true_or_exit(pthread_mutex_unlock(&global_mutex) == 0);
+}
+
+/* Called once the work that continue_with_lock() let through is submitted. */
+void submit_done(void)
+{
+	__atomic_store_n(&last_submit_ns, now_ns(), __ATOMIC_SEQ_CST);
+	__atomic_sub_fetch(&inflight, 1, __ATOMIC_SEQ_CST);
 }
 
 
@@ -180,13 +203,29 @@ out_ns_none:
  */
 void initialize_client(void)
 {
+	pthread_condattr_t attr;
+	char *value, *end;
+	long secs;
+
 	scheduler_on = 0;
 	cuda_ctx = NULL;
 	own_lock = 0;
 	need_lock = 0;
 
+	value = getenv(ENV_NVSHARE_EARLY_RELEASE_SECONDS);
+	if (value != NULL) {
+		secs = strtol(value, &end, 10);
+		if (*value == '\0' || *end != '\0' || secs < 1 || secs > 86400)
+			log_warn("Ignoring invalid %s=%s",
+				 ENV_NVSHARE_EARLY_RELEASE_SECONDS, value);
+		else
+			idle_ns = (uint64_t)secs * 1000000000ULL;
+	}
+
 	true_or_exit(pthread_cond_init(&own_lock_cv, NULL) == 0);
-	true_or_exit(pthread_cond_init(&release_early_cv, NULL) == 0);
+	true_or_exit(pthread_condattr_init(&attr) == 0);
+	true_or_exit(pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0);
+	true_or_exit(pthread_cond_init(&release_early_cv, &attr) == 0);
 	true_or_exit(pthread_mutex_init(&global_mutex, NULL) == 0);
 	true_or_exit(sem_init(&got_initial_sched_status, 0, 0) == 0);
 
@@ -295,7 +334,8 @@ void *client_fn(void *arg __attribute__((unused)))
 
 			need_lock = 0;
 			own_lock = 1;
-			did_work = 1; /* Restart the early release timer to avoid race */
+			/* We asked for it to submit work: count from now */
+			__atomic_store_n(&last_submit_ns, now_ns(), __ATOMIC_SEQ_CST);
 			true_or_exit(pthread_cond_broadcast(&own_lock_cv) == 0);
 			true_or_exit(pthread_cond_broadcast(&release_early_cv) == 0);
 
@@ -316,6 +356,9 @@ void *client_fn(void *arg __attribute__((unused)))
 				true_or_exit(pthread_mutex_lock(&global_mutex) == 0);
 				if (own_lock == 1) {
 					own_lock = 0; /* Block work submission */
+					/* Let submissions already past the lock finish */
+					while (__atomic_load_n(&inflight, __ATOMIC_SEQ_CST) > 0)
+						usleep(100);
 					cuda_sync_context(); /* Ensure all submitted work done */
 					out_msg.type = LOCK_RELEASED;
 					true_or_exit(write_whole(rsock, &out_msg, sizeof(out_msg)) == sizeof(out_msg));
@@ -361,63 +404,44 @@ void *client_fn(void *arg __attribute__((unused)))
 }
 
 
-/*
- * Return 1 if the GPU looks idle, after the client has submitted no work for
- * a whole interval. It may still be busy with work submitted earlier.
- */
-static int gpu_is_idle(nvmlDevice_t *nvml_dev)
+/* Wait on release_early_cv, with global_mutex, until when (CLOCK_MONOTONIC). */
+static void wait_until(uint64_t when)
 {
-	struct timespec cuda_sync_start_time = {0, 0};
-	struct timespec cuda_sync_complete_time = {0, 0};
-	struct timespec cuda_sync_duration = {0, 0};
-	unsigned int elapsed_ms;
-	nvmlReturn_t nvml_ret;
-	nvmlUtilization_t nvml_util;
+	struct timespec ts;
+	int ret;
 
-	if (nvml_ok) {
-		nvml_ret = real_nvmlDeviceGetUtilizationRates(*nvml_dev, &nvml_util);
-		if (nvml_ret != NVML_SUCCESS) {
-			/*
-			 * Don't consider NVML failing a fatal thing. We found
-			 * its symbols though, so this indicates a deeper error.
-			 */
-			log_warn("nvmlDeviceGetUtilizationRates failed with %d",
-				 (int)nvml_ret);
-			nvml_ok = 0; /* Stop using NVML */
-			return 0;
-		}
-		log_debug("GPU Utilization = %u %%", nvml_util.gpu);
-		if (nvml_util.gpu > 0) {
-			log_debug("Early release timer elapsed but we are not idle");
-			return 0;
-		}
-		return 1;
+	ts.tv_sec = when / 1000000000ULL;
+	ts.tv_nsec = when % 1000000000ULL;
+	ret = pthread_cond_timedwait(&release_early_cv, &global_mutex, &ts);
+	if (ret != 0 && ret != ETIMEDOUT) {
+		errno = ret;
+		log_fatal_errno("pthread_cond_timedwait() failed");
 	}
+}
 
-	/*
-	 * Fallback without NVML: consider a cuCtxSynchronize() that takes more
-	 * than 100 ms (empirical threshold) as the GPU having been busy.
-	 */
-	true_or_exit(clock_gettime(CLOCK_MONOTONIC, &cuda_sync_start_time) == 0);
-	cuda_sync_context();
-	true_or_exit(clock_gettime(CLOCK_MONOTONIC, &cuda_sync_complete_time) == 0);
-	timespecsub(&cuda_sync_complete_time, &cuda_sync_start_time, &cuda_sync_duration);
-	elapsed_ms = ((unsigned int)cuda_sync_duration.tv_sec * 1000)
-		     + (cuda_sync_duration.tv_nsec / 1000000);
-	if (elapsed_ms >= 100) {
-		log_debug("Early release timer elapsed but we are not idle");
+/* Keep graph captures from starting; syncing would break them (#28). */
+static int lock_out_captures(void)
+{
+	if (pthread_mutex_trylock(&capture_mutex) != 0)
+		return 0;
+	if (active_captures > 0) {
+		true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
 		return 0;
 	}
 	return 1;
 }
 
+/*
+ * Give the lock back once we've submitted nothing for idle_ns and our work on
+ * the GPU has finished. If our work was still running when we checked, the
+ * app is probably waiting for it, so give it idle_ns from then to follow up.
+ */
 void *release_early_fn(void *arg __attribute__((unused)))
 {
 	struct message release_msg = {0};
-	struct timespec timer_end_ts = {0, 0};
-	int ret;
-	nvmlReturn_t nvml_ret;
-	nvmlDevice_t nvml_dev;
+	sigset_t signal_set;
+	uint64_t now, last, gen, start, end, release_at;
+	CUresult cu_err;
 
 	release_msg.type = LOCK_RELEASED;
 	release_msg.id = nvshare_client_id;
@@ -426,66 +450,60 @@ void *release_early_fn(void *arg __attribute__((unused)))
 	 * Block every signal for this thread. We want the main thread of the
 	 * application to catch all signals.
 	 */
-	sigset_t signal_set;
 	true_or_exit(sigfillset(&signal_set) == 0);
 	true_or_exit(pthread_sigmask(SIG_SETMASK, &signal_set, NULL) == 0);
 
-	if (nvml_ok) {
-		nvml_ret = real_nvmlInit();
-		if (nvml_ret != NVML_SUCCESS) {
-			log_warn("nvmlInit failed with %d", (int)nvml_ret);
-			goto check_nvml_ret;
-		}
-		nvml_ret = real_nvmlDeviceGetHandleByIndex(0, &nvml_dev);
-		if (nvml_ret != NVML_SUCCESS) {
-			log_warn("nvmlDeviceGetHandleByIndex returned %d",
-				 (int)nvml_ret);
-		}
-check_nvml_ret:
-		if (nvml_ret != NVML_SUCCESS) nvml_ok = 0;
-	}
 	true_or_exit(pthread_mutex_lock(&global_mutex) == 0);
-
 	while (1) {
-		did_work = 0;
-		true_or_exit(clock_gettime(CLOCK_REALTIME, &timer_end_ts) == 0);
-		timer_end_ts.tv_sec += release_early_check_interval;
-wait_remainder:
-		ret = pthread_cond_timedwait(&release_early_cv, &global_mutex,
-			                     &timer_end_ts);
-		/* We've locked global_mutex */
-		if (ret == ETIMEDOUT) {
-			if (!scheduler_on || !own_lock) continue;
-			if (did_work) {
-				did_work = 0;
-				continue;
-			}
-			/*
-			 * Keep capture_mutex until we've released the lock, so
-			 * that no capture starts in between. Only trylock it: we
-			 * hold global_mutex.
-			 */
-			if (pthread_mutex_trylock(&capture_mutex) != 0)
-				continue;
-			/* Launches into a capture don't count as work: never idle then */
-			if (active_captures > 0 || !gpu_is_idle(&nvml_dev)) {
-				true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
-				continue;
-			}
-			log_debug("Releasing the lock early due to inactivity");
-			true_or_exit(write_whole(rsock, &release_msg, sizeof(release_msg)) == sizeof(release_msg));
-			own_lock = 0;
-			/* A DROP_LOCK waiting for a capture to end has nothing left to do */
-			true_or_exit(pthread_cond_broadcast(&capture_cv) == 0);
-			true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
-			log_debug("Sent %s", message_type_string[release_msg.type]);
-		} else if (ret != 0) { /* BAD */
-			errno = ret;
-			log_fatal_errno("pthread_cond_timedwait() failed");
-		} else { /* Condition variable was signaled */
-			if (did_work) continue;
-			else goto wait_remainder; /* Spurious wakeup */
+		now = now_ns();
+		if (!scheduler_on || !own_lock) {
+			wait_until(now + 1000000000ULL);
+			continue;
 		}
+		last = __atomic_load_n(&last_submit_ns, __ATOMIC_SEQ_CST);
+		if (__atomic_load_n(&inflight, __ATOMIC_SEQ_CST) > 0) {
+			wait_until(now + idle_ns / 2);
+			continue;
+		}
+		if (now < last + idle_ns / 2) {
+			wait_until(last + idle_ns / 2);
+			continue;
+		}
+		gen = submit_gen;
+		if (!lock_out_captures()) {
+			wait_until(now + idle_ns / 2);
+			continue;
+		}
+
+		/*
+		 * Wait for our work without keeping the app from submitting more.
+		 * A capture begun meanwhile waits for it too, as with DROP_LOCK.
+		 */
+		true_or_exit(pthread_mutex_unlock(&global_mutex) == 0);
+		start = now_ns();
+		cu_err = real_cuCtxSetCurrent(cuda_ctx);
+		cuda_driver_check_error(cu_err, CUDA_SYMBOL_STRING(cuCtxSetCurrent));
+		cu_err = real_cuCtxSynchronize();
+		cuda_driver_check_error(cu_err, CUDA_SYMBOL_STRING(cuCtxSynchronize));
+		end = now_ns();
+		true_or_exit(pthread_mutex_lock(&global_mutex) == 0);
+		true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
+
+		release_at = (end - start >= BUSY_SYNC_NS) ? end + idle_ns : last + idle_ns;
+		while (gen == submit_gen && own_lock && scheduler_on &&
+		       now_ns() < release_at)
+			wait_until(release_at);
+		/* Nothing submitted since the sync means nothing left on the GPU */
+		if (gen != submit_gen || !own_lock || !scheduler_on)
+			continue;
+		if (!lock_out_captures())
+			continue;
+		log_debug("Releasing the lock early due to inactivity");
+		true_or_exit(write_whole(rsock, &release_msg, sizeof(release_msg)) == sizeof(release_msg));
+		own_lock = 0;
+		/* A DROP_LOCK waiting for a capture to end has nothing left to do */
+		true_or_exit(pthread_cond_broadcast(&capture_cv) == 0);
+		true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
+		log_debug("Sent %s", message_type_string[release_msg.type]);
 	}
 }
-

@@ -151,9 +151,6 @@ pthread_mutex_t capture_mutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t capture_cv = PTHREAD_COND_INITIALIZER;
 int active_captures = 0;
 
-nvmlDeviceGetUtilizationRates_func real_nvmlDeviceGetUtilizationRates = NULL;
-nvmlInit_func real_nvmlInit = NULL;
-nvmlDeviceGetHandleByIndex_func real_nvmlDeviceGetHandleByIndex = NULL;
 
 size_t nvshare_size_mem_allocatable = 0;
 size_t sum_allocated = 0;
@@ -163,7 +160,6 @@ int pending_kernel_window = 1;
 pthread_mutex_t kcount_mutex;
 
 int enable_single_oversub = 0;
-int nvml_ok = 1;
 
 static void *libcuda_handle = NULL;
 static void *libcuda_base = NULL;
@@ -197,49 +193,15 @@ static void *optional_sym(void *handle, const char *symbol)
 	return sym;
 }
 
-/* Load real CUDA {Driver API, NVML} functions and bootstrap auxiliary stuff. */
+/* Load real CUDA Driver API functions and bootstrap auxiliary stuff. */
 static void bootstrap_cuda(void)
 {
 	char *error;
 	void *cuda_handle;
-	void *nvml_handle;
 
 
 	true_or_exit(pthread_mutex_init(&kcount_mutex, NULL) == 0);
 
-	nvml_handle = dlopen("libnvidia-ml.so.1", RTLD_LAZY);
-	if (!nvml_handle) {
-		error = dlerror();
-		log_debug("%s", error);
-		nvml_ok = 0;
-	} else {
-		dlerror();
-		real_nvmlDeviceGetUtilizationRates =
-			(nvmlDeviceGetUtilizationRates_func)real_dlsym_225(nvml_handle,
-			CUDA_SYMBOL_STRING(nvmlDeviceGetUtilizationRates));
-		error = dlerror();
-		if (error != NULL) {
-			log_debug("%s", error);
-			nvml_ok = 0;
-		}
-		real_nvmlInit = (nvmlInit_func)
-		real_dlsym_225(nvml_handle,CUDA_SYMBOL_STRING(nvmlInit));
-		error = dlerror();
-		if (error != NULL) {
-			log_debug("%s", error);
-			nvml_ok = 0;
-		}
-		real_nvmlDeviceGetHandleByIndex = (nvmlDeviceGetHandleByIndex_func)
-		real_dlsym_225(nvml_handle,
-			CUDA_SYMBOL_STRING(nvmlDeviceGetHandleByIndex));
-		error = dlerror();
-		if (error != NULL) {
-			log_debug("%s", error);
-			nvml_ok = 0;
-		}
-	}
-	if (nvml_ok) log_debug("Found NVML");
-	else log_debug("Could not find NVML");
 
 	cuda_handle = dlopen("libcuda.so", RTLD_LAZY);
 	if (!cuda_handle) {
@@ -938,7 +900,11 @@ static void count_launch(void)
 	 * trying to maintain a good throughput rate for smaller kernels.
 	 */
 	kern_since_sync++;
-	true_or_exit(pthread_mutex_lock(&capture_mutex) == 0);
+	/* Skip while the early release check waits for the GPU; it syncs itself */
+	if (pthread_mutex_trylock(&capture_mutex) != 0) {
+		true_or_exit(pthread_mutex_unlock(&kcount_mutex) == 0);
+		return;
+	}
 	/* Don't sync during a capture; catch up after it ends */
 	if (kern_since_sync >= pending_kernel_window && active_captures == 0) {
 		struct timespec cuda_cuda_sync_start_time = {0, 0};
@@ -1000,6 +966,7 @@ static CUresult launch_kernel(cuLaunchKernel_func real, CUfunction f,
 	result = real(f, gridDimX, gridDimY, gridDimZ, blockDimX,
 		blockDimY, blockDimZ, sharedMemBytes, hStream, kernelParams, extra);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuLaunchKernel));
+	submit_done();
 
 	count_launch();
 	return result;
@@ -1044,6 +1011,7 @@ CUresult cuMemcpy(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount)
 
 	result = real_cuMemcpy(dst, src, ByteCount);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpy));
+	submit_done();
 
 	return result;
 }
@@ -1060,6 +1028,7 @@ CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount,
 
 	result = real_cuMemcpyAsync(dst, src, ByteCount, hStream);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyAsync));
+	submit_done();
 
 	return result;
 }
@@ -1075,6 +1044,7 @@ CUresult cuMemcpyDtoH(void *dstHost, CUdeviceptr srcDevice, size_t ByteCount)
 	continue_with_lock();
 	result = real_cuMemcpyDtoH(dstHost, srcDevice, ByteCount);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyDtoH));
+	submit_done();
 
 	return result;
 }
@@ -1091,6 +1061,7 @@ CUresult cuMemcpyDtoHAsync(void* dstHost, CUdeviceptr srcDevice,
 	continue_with_lock();
 	result = real_cuMemcpyDtoHAsync(dstHost, srcDevice, ByteCount, hStream);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyDtoHAsync));
+	submit_done();
 
 	return result;
 }
@@ -1107,6 +1078,7 @@ CUresult cuMemcpyHtoD(CUdeviceptr dstDevice, const void* srcHost,
 	continue_with_lock();
 	result = real_cuMemcpyHtoD(dstDevice, srcHost, ByteCount);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyHtoD));
+	submit_done();
 
 	return result;
 }
@@ -1123,6 +1095,7 @@ CUresult cuMemcpyHtoDAsync(CUdeviceptr dstDevice, const void* srcHost,
 	continue_with_lock();
 	result = real_cuMemcpyHtoDAsync(dstDevice, srcHost, ByteCount, hStream);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyHtoDAsync));
+	submit_done();
 
 	return result;
 }
@@ -1139,6 +1112,7 @@ CUresult cuMemcpyDtoD(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
 	continue_with_lock();
 	result = real_cuMemcpyDtoD(dstDevice, srcDevice, ByteCount);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyDtoD));
+	submit_done();
 
 	return result;
 }
@@ -1155,6 +1129,7 @@ CUresult cuMemcpyDtoDAsync(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
 	continue_with_lock();
 	result = real_cuMemcpyDtoDAsync(dstDevice, srcDevice, ByteCount, hStream);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyDtoDAsync));
+	submit_done();
 
 	return result;
 }
@@ -1170,6 +1145,7 @@ CUresult cuMemcpy_ptds(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount)
 	continue_with_lock();
 	result = real_cuMemcpy_ptds(dst, src, ByteCount);
 	cuda_driver_check_error(result, "cuMemcpy_ptds");
+	submit_done();
 
 	return result;
 }
@@ -1184,6 +1160,7 @@ CUresult cuMemcpyAsync_ptsz(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount,
 	continue_with_lock();
 	result = real_cuMemcpyAsync_ptsz(dst, src, ByteCount, hStream);
 	cuda_driver_check_error(result, "cuMemcpyAsync_ptsz");
+	submit_done();
 
 	return result;
 }
@@ -1197,6 +1174,7 @@ CUresult cuMemcpyDtoH_v2_ptds(void *dstHost, CUdeviceptr srcDevice, size_t ByteC
 	continue_with_lock();
 	result = real_cuMemcpyDtoH_v2_ptds(dstHost, srcDevice, ByteCount);
 	cuda_driver_check_error(result, "cuMemcpyDtoH_v2_ptds");
+	submit_done();
 
 	return result;
 }
@@ -1211,6 +1189,7 @@ CUresult cuMemcpyDtoHAsync_v2_ptsz(void *dstHost, CUdeviceptr srcDevice,
 	continue_with_lock();
 	result = real_cuMemcpyDtoHAsync_v2_ptsz(dstHost, srcDevice, ByteCount, hStream);
 	cuda_driver_check_error(result, "cuMemcpyDtoHAsync_v2_ptsz");
+	submit_done();
 
 	return result;
 }
@@ -1225,6 +1204,7 @@ CUresult cuMemcpyHtoD_v2_ptds(CUdeviceptr dstDevice, const void *srcHost,
 	continue_with_lock();
 	result = real_cuMemcpyHtoD_v2_ptds(dstDevice, srcHost, ByteCount);
 	cuda_driver_check_error(result, "cuMemcpyHtoD_v2_ptds");
+	submit_done();
 
 	return result;
 }
@@ -1239,6 +1219,7 @@ CUresult cuMemcpyHtoDAsync_v2_ptsz(CUdeviceptr dstDevice, const void *srcHost,
 	continue_with_lock();
 	result = real_cuMemcpyHtoDAsync_v2_ptsz(dstDevice, srcHost, ByteCount, hStream);
 	cuda_driver_check_error(result, "cuMemcpyHtoDAsync_v2_ptsz");
+	submit_done();
 
 	return result;
 }
@@ -1253,6 +1234,7 @@ CUresult cuMemcpyDtoD_v2_ptds(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
 	continue_with_lock();
 	result = real_cuMemcpyDtoD_v2_ptds(dstDevice, srcDevice, ByteCount);
 	cuda_driver_check_error(result, "cuMemcpyDtoD_v2_ptds");
+	submit_done();
 
 	return result;
 }
@@ -1267,6 +1249,7 @@ CUresult cuMemcpyDtoDAsync_v2_ptsz(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
 	continue_with_lock();
 	result = real_cuMemcpyDtoDAsync_v2_ptsz(dstDevice, srcDevice, ByteCount, hStream);
 	cuda_driver_check_error(result, "cuMemcpyDtoDAsync_v2_ptsz");
+	submit_done();
 
 	return result;
 }
@@ -1280,6 +1263,7 @@ CUresult name params \
 	continue_with_lock(); \
 	result = real_##name args; \
 	cuda_driver_check_error(result, #name); \
+	submit_done(); \
 	return result; \
 }
 #define LOCKED_WRAPPERS(name, suffix, params, args) \
@@ -1299,6 +1283,7 @@ static CUresult launch_ex(cuLaunchKernelEx_func real, const CUlaunchConfig *conf
 	continue_with_lock();
 	result = real(config, f, kernelParams, extra);
 	cuda_driver_check_error(result, "cuLaunchKernelEx");
+	submit_done();
 	count_launch();
 	return result;
 }
@@ -1338,6 +1323,7 @@ static CUresult launch_cooperative(cuLaunchCooperativeKernel_func real,
 	result = real(f, gridDimX, gridDimY, gridDimZ, blockDimX, blockDimY,
 		blockDimZ, sharedMemBytes, hStream, kernelParams);
 	cuda_driver_check_error(result, "cuLaunchCooperativeKernel");
+	submit_done();
 	count_launch();
 	return result;
 }
@@ -1376,6 +1362,7 @@ static CUresult launch_graph(cuGraphLaunch_func real, CUgraphExec hGraphExec,
 	continue_with_lock();
 	result = real(hGraphExec, hStream);
 	cuda_driver_check_error(result, "cuGraphLaunch");
+	submit_done();
 	count_launch();
 	return result;
 }

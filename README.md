@@ -99,7 +99,7 @@ It has only been tested on Linux systems.
 
 > **IMPORTANT**: `nvshare` currently supports only one GPU per node, as `nvshare-scheduler` is hardcoded to use the Nvidia GPU with ID 0.
 
-`nvshare-scheduler`'s job is to prevent thrashing. It assigns exclusive usage of the whole GPU and its physical memory to a single application at a time, handling requests from applications in an FCFS manner. Each app uses the GPU for at most TQ seconds. If the app is idle, it releases the GPU early. When it wants to compute something on the GPU at a later point, it again requests GPU access from the scheduler. When the scheduler gives it access to the GPU, the app gradually fetches its data to the GPU via page faults.
+`nvshare-scheduler`'s job is to prevent thrashing. It assigns exclusive usage of the whole GPU and its physical memory to a single application at a time, handling requests from applications in an FCFS manner. Each app uses the GPU for at most TQ seconds. If the app is idle, it releases the GPU early: once it has submitted no work to the GPU for 5 seconds and the work it submitted has finished. You can change the 5 seconds with the `NVSHARE_EARLY_RELEASE_SECONDS` environment variable of the app. When it wants to compute something on the GPU at a later point, it again requests GPU access from the scheduler. When the scheduler gives it access to the GPU, the app gradually fetches its data to the GPU via page faults.
 
 If the combined GPU memory usage of the co-located applications fits in the available GPU memory, they can seamlessly run in parallel.
 
@@ -583,11 +583,11 @@ kubectl delete -f https://raw.githubusercontent.com/grgalex/nvshare/main/kuberne
 
 Latest changes (0.2.0, unreleased):
 
+- An idle application gives the GPU back once it has submitted no work for 5 seconds (`NVSHARE_EARLY_RELEASE_SECONDS`) and its work has finished. It no longer gives it back while its work still runs or a launch is under way, or keeps it because NVML shows other processes using the GPU, and checking no longer delays its launches. nvshare no longer uses NVML.
 - Memsets, 2D/3D, peer, array and batched copies, prefetches, discards and decompressions wait for the GPU lock too.
 - Looking up a driver function that the driver lacks now finds nothing, like without nvshare, so applications can fall back to what the driver has (#18).
 - Fix `cudaGetDriverEntryPoint()` with CUDA 12 runtimes: it now reports a missing symbol through its status, like without nvshare, instead of failing.
 - Applications built for the per-thread default stream (e.g., `nvcc --default-stream per-thread`) keep it under nvshare, and their launches and copies wait for the GPU lock.
-- Fix crashes of applications that use CUDA graphs, such as Ollama and PyTorch, and make graph launches wait for the GPU lock like kernel launches (#28).
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
