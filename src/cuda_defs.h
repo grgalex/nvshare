@@ -58,6 +58,7 @@ typedef struct CUgraphEdgeData_st CUgraphEdgeData;
 typedef int CUstreamCaptureMode;
 typedef struct CUlaunchAttribute_st CUlaunchAttribute;
 typedef struct CUarray_st *CUarray;
+typedef struct CUevent_st *CUevent;
 typedef struct CUDA_MEMCPY2D_st CUDA_MEMCPY2D;
 typedef struct CUDA_MEMCPY3D_st CUDA_MEMCPY3D;
 typedef struct CUDA_MEMCPY3D_PEER_st CUDA_MEMCPY3D_PEER;
@@ -89,6 +90,11 @@ typedef enum CUstreamCaptureStatus_enum {
 } CUstreamCaptureStatus;
 
 #define CU_STREAM_PER_THREAD ((CUstream)0x2)
+#define CU_EVENT_DISABLE_TIMING 0x2
+#define CU_POINTER_ATTRIBUTE_MEMORY_TYPE 2
+#define CU_POINTER_ATTRIBUTE_IS_MANAGED 8
+#define CU_MEMORYTYPE_DEVICE 0x02
+#define CU_MEMORYTYPE_ARRAY 0x03
 
 typedef enum cuda_drv_error_enum {
 	CUDA_SUCCESS               = 0,
@@ -174,6 +180,22 @@ typedef CUresult (*cuStreamBeginCaptureToGraph_func)(CUstream hStream,
 	const CUgraphEdgeData *dependencyData, size_t numDependencies,
 	CUstreamCaptureMode mode);
 typedef CUresult (*cuStreamEndCapture_func)(CUstream hStream, CUgraph *phGraph);
+typedef CUresult (*cuMemAlloc_func)(CUdeviceptr *dptr, size_t bytesize);
+typedef CUresult (*cuPointerGetAttributes_func)(unsigned int numAttributes,
+	int *attributes, void **data, CUdeviceptr ptr);
+typedef CUresult (*cuEventCreate_func)(CUevent *phEvent, unsigned int Flags);
+typedef CUresult (*cuEventRecord_func)(CUevent hEvent, CUstream hStream);
+typedef CUresult (*cuEventQuery_func)(CUevent hEvent);
+typedef CUresult (*cuCtxGetId_func)(CUcontext ctx, unsigned long long *ctxId);
+typedef CUresult (*cuStreamGetId_func)(CUstream hStream, unsigned long long *streamId);
+typedef CUresult (*cuEventDestroy_func)(CUevent hEvent);
+typedef CUresult (*cuCtxDestroy_func)(CUcontext ctx);
+typedef CUresult (*cuCtxPushCurrent_func)(CUcontext ctx);
+typedef CUresult (*cuCtxPopCurrent_func)(CUcontext *pctx);
+typedef CUresult (*cuDevicePrimaryCtx_func)(CUdevice dev);
+typedef CUresult (*cuDevicePrimaryCtxGetState_func)(CUdevice dev,
+	unsigned int *flags, int *active);
+typedef CUresult (*cuDevicePrimaryCtxRetain_func)(CUcontext *pctx, CUdevice dev);
 typedef CUresult (*cuStreamIsCapturing_func)(CUstream hStream,
 	CUstreamCaptureStatus *captureStatus);
 

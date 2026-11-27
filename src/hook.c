@@ -41,6 +41,7 @@
 #include "utlist.h"
 
 #define ENV_NVSHARE_ENABLE_SINGLE_OVERSUB  "NVSHARE_ENABLE_SINGLE_OVERSUB"
+#define ENV_NVSHARE_DISABLE_BOUNCE_COPIES  "NVSHARE_DISABLE_BOUNCE_COPIES"
 
 #define MEMINFO_RESERVE_MIB 1536           /* MiB */
 #define KERN_SYNC_DURATION_BIG 10          /* seconds */
@@ -96,6 +97,21 @@ cuStreamBeginCaptureToGraph_func real_cuStreamBeginCaptureToGraph_ptsz = NULL;
 cuStreamEndCapture_func real_cuStreamEndCapture = NULL;
 cuStreamEndCapture_func real_cuStreamEndCapture_ptsz = NULL;
 cuStreamIsCapturing_func real_cuStreamIsCapturing = NULL;
+static cuMemAlloc_func real_cuMemAlloc;
+static cuPointerGetAttributes_func real_cuPointerGetAttributes;
+static cuEventCreate_func real_cuEventCreate;
+static cuEventRecord_func real_cuEventRecord;
+static cuEventQuery_func real_cuEventQuery;
+static cuCtxGetId_func real_cuCtxGetId;
+static cuStreamGetId_func real_cuStreamGetId;
+static cuEventDestroy_func real_cuEventDestroy;
+static cuCtxPushCurrent_func real_cuCtxPushCurrent;
+static cuCtxPopCurrent_func real_cuCtxPopCurrent;
+static cuDevicePrimaryCtxGetState_func real_cuDevicePrimaryCtxGetState;
+static cuDevicePrimaryCtxRetain_func real_cuDevicePrimaryCtxRetain;
+cuCtxDestroy_func real_cuCtxDestroy_v2 = NULL;
+cuDevicePrimaryCtx_func real_cuDevicePrimaryCtxRelease_v2 = NULL;
+cuDevicePrimaryCtx_func real_cuDevicePrimaryCtxReset_v2 = NULL;
 
 /*
  * Functions that only need to wait for the GPU lock, as (name, suffix of
@@ -160,6 +176,7 @@ int pending_kernel_window = 1;
 pthread_mutex_t kcount_mutex;
 
 int enable_single_oversub = 0;
+static int bounce_copies = 1;
 
 static void *libcuda_handle = NULL;
 static void *libcuda_base = NULL;
@@ -358,6 +375,30 @@ static void bootstrap_cuda(void)
 	real_cuStreamEndCapture = (cuStreamEndCapture_func)optional_sym(cuda_handle, "cuStreamEndCapture");
 	real_cuStreamEndCapture_ptsz = (cuStreamEndCapture_func)optional_sym(cuda_handle, "cuStreamEndCapture_ptsz");
 	real_cuStreamIsCapturing = (cuStreamIsCapturing_func)optional_sym(cuda_handle, "cuStreamIsCapturing");
+	real_cuMemAlloc = (cuMemAlloc_func)optional_sym(cuda_handle, "cuMemAlloc_v2");
+	real_cuPointerGetAttributes = (cuPointerGetAttributes_func)optional_sym(cuda_handle, "cuPointerGetAttributes");
+	real_cuEventCreate = (cuEventCreate_func)optional_sym(cuda_handle, "cuEventCreate");
+	real_cuEventRecord = (cuEventRecord_func)optional_sym(cuda_handle, "cuEventRecord");
+	real_cuEventQuery = (cuEventQuery_func)optional_sym(cuda_handle, "cuEventQuery");
+	real_cuCtxGetId = (cuCtxGetId_func)optional_sym(cuda_handle, "cuCtxGetId");
+	real_cuStreamGetId = (cuStreamGetId_func)optional_sym(cuda_handle, "cuStreamGetId");
+	real_cuEventDestroy = (cuEventDestroy_func)optional_sym(cuda_handle, "cuEventDestroy_v2");
+	real_cuCtxPushCurrent = (cuCtxPushCurrent_func)optional_sym(cuda_handle, "cuCtxPushCurrent_v2");
+	real_cuCtxPopCurrent = (cuCtxPopCurrent_func)optional_sym(cuda_handle, "cuCtxPopCurrent_v2");
+	real_cuDevicePrimaryCtxGetState = (cuDevicePrimaryCtxGetState_func)optional_sym(cuda_handle, "cuDevicePrimaryCtxGetState");
+	real_cuDevicePrimaryCtxRetain = (cuDevicePrimaryCtxRetain_func)optional_sym(cuda_handle, "cuDevicePrimaryCtxRetain");
+	real_cuCtxDestroy_v2 = (cuCtxDestroy_func)optional_sym(cuda_handle, "cuCtxDestroy_v2");
+	real_cuDevicePrimaryCtxRelease_v2 = (cuDevicePrimaryCtx_func)optional_sym(cuda_handle, "cuDevicePrimaryCtxRelease_v2");
+	real_cuDevicePrimaryCtxReset_v2 = (cuDevicePrimaryCtx_func)optional_sym(cuda_handle, "cuDevicePrimaryCtxReset_v2");
+	if (real_cuMemAlloc == NULL || real_cuPointerGetAttributes == NULL ||
+	    real_cuEventCreate == NULL || real_cuEventRecord == NULL ||
+	    real_cuEventQuery == NULL || real_cuCtxGetId == NULL ||
+	    real_cuStreamGetId == NULL || real_cuEventDestroy == NULL ||
+	    real_cuCtxPushCurrent == NULL || real_cuCtxPopCurrent == NULL ||
+	    real_cuDevicePrimaryCtxGetState == NULL ||
+	    real_cuDevicePrimaryCtxRetain == NULL ||
+	    real_cuDevicePrimaryCtxRelease_v2 == NULL)
+		bounce_copies = 0;
 
 	Dl_info cuda_info;
 	if (dladdr((void *)real_cuInit, &cuda_info) == 0)
@@ -416,6 +457,9 @@ static void initialize_libnvshare(void)
 		log_warn("Enabling GPU memory oversubscription for this"
 		         " application");
 	}
+
+	if (getenv(ENV_NVSHARE_DISABLE_BOUNCE_COPIES) != NULL)
+		bounce_copies = 0;
 
 	bootstrap_cuda();
 }
@@ -878,6 +922,335 @@ static int stream_is_capturing(CUstream hStream)
 	return status != CU_STREAM_CAPTURE_STATUS_NONE;
 }
 
+/*
+ * Copies from managed memory to the host run as a kernel instead of on the copy
+ * engine, at a fraction of the bandwidth, and much less on a remote NUMA node.
+ * Bounce them through device buffers, which the copy engine handles.
+ *
+ * A copy reuses the buffer of an earlier copy on its stream, which stream order
+ * keeps safe, or takes one whose last copy has finished. Otherwise it copies
+ * directly: waiting for other streams could deadlock. Handles of destroyed
+ * streams and contexts get reused, so tell them apart by id.
+ */
+#define BOUNCE_MIN (16 * 1024)
+#define BOUNCE_POOLS 4		/* Contexts */
+#define BOUNCE_SLOTS 4
+#define BOUNCE_SLOT_MAX (16 * 1024 * 1024)
+
+typedef CUresult (*copy_out_func)(void *dst, CUdeviceptr src, size_t n,
+	CUstream stream);
+
+struct bounce_slot {
+	CUdeviceptr buf;
+	size_t size;
+	CUevent done;		/* Recorded after its last copy */
+	unsigned long long stream_id; /* Of its last copy */
+	int used;
+	int recorded;		/* done marks its last copy */
+	int busy;		/* A copy through it is being queued */
+};
+
+struct bounce_pool {
+	CUcontext ctx;
+	unsigned long long ctx_id;
+	unsigned int gen;	/* Bumped when the pool is forgotten */
+	struct bounce_slot slots[BOUNCE_SLOTS];
+};
+
+static pthread_mutex_t bounce_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct bounce_pool bounce_pools[BOUNCE_POOLS];
+
+static unsigned int pointer_attr(CUdeviceptr ptr, int attr)
+{
+	unsigned int value = 0;
+	void *data = &value;
+
+	if (real_cuPointerGetAttributes(1, &attr, &data, ptr) != CUDA_SUCCESS)
+		return 0;
+	return value;
+}
+
+static int is_managed(CUdeviceptr ptr)
+{
+	return pointer_attr(ptr, CU_POINTER_ATTRIBUTE_IS_MANAGED) != 0;
+}
+
+static int is_host(CUdeviceptr ptr)
+{
+	unsigned int type = pointer_attr(ptr, CU_POINTER_ATTRIBUTE_MEMORY_TYPE);
+
+	return type != CU_MEMORYTYPE_DEVICE && type != CU_MEMORYTYPE_ARRAY &&
+	       !is_managed(ptr);
+}
+
+/* Forget a pool, for a context that is gone. Called with bounce_mutex. */
+static void bounce_pool_forget(struct bounce_pool *pool)
+{
+	unsigned int gen = pool->gen + 1;
+
+	memset(pool, 0, sizeof(*pool));
+	pool->gen = gen;
+}
+
+/* The pool of the current context, or NULL. Called with bounce_mutex. */
+static struct bounce_pool *bounce_pool_get(void)
+{
+	unsigned long long id;
+	CUcontext ctx = NULL;
+	int i;
+
+	if (real_cuCtxGetCurrent(&ctx) != CUDA_SUCCESS || ctx == NULL ||
+	    real_cuCtxGetId(ctx, &id) != CUDA_SUCCESS)
+		return NULL;
+	for (i = 0; i < BOUNCE_POOLS; i++)
+		if (bounce_pools[i].ctx_id == id)
+			return &bounce_pools[i];
+	for (i = 0; i < BOUNCE_POOLS; i++) {
+		/* A new context with an old handle: the old one is gone, and its
+		 * memory and events with it */
+		if (bounce_pools[i].ctx_id == 0 || bounce_pools[i].ctx == ctx) {
+			bounce_pool_forget(&bounce_pools[i]);
+			bounce_pools[i].ctx = ctx;
+			bounce_pools[i].ctx_id = id;
+			return &bounce_pools[i];
+		}
+	}
+	return NULL;
+}
+
+static int idle(struct bounce_slot *slot)
+{
+	return !slot->used ||
+	       (slot->recorded && real_cuEventQuery(slot->done) == CUDA_SUCCESS);
+}
+
+/*
+ * A free slot for a copy on queue, holding up to want bytes if it can, or
+ * NULL. Called with bounce_mutex and capture_mutex, with no capture active:
+ * querying events and allocating memory would break one.
+ */
+static struct bounce_slot *bounce_slot_get(CUstream queue, size_t want,
+	unsigned long long *stream_id, struct bounce_pool **pool_out)
+{
+	struct bounce_pool *pool = bounce_pool_get();
+	struct bounce_slot *slot = NULL, *slots;
+	int i;
+
+	if (pool == NULL || real_cuStreamGetId(queue, stream_id) != CUDA_SUCCESS)
+		return NULL;
+	*pool_out = pool;
+	slots = pool->slots;
+	for (i = 0; i < BOUNCE_SLOTS && slot == NULL; i++)
+		if (!slots[i].busy && slots[i].used && slots[i].stream_id == *stream_id)
+			slot = &slots[i];
+	for (i = 0; i < BOUNCE_SLOTS && slot == NULL; i++)
+		if (!slots[i].busy && slots[i].buf != 0 && idle(&slots[i]))
+			slot = &slots[i];
+	for (i = 0; i < BOUNCE_SLOTS && slot == NULL; i++)
+		if (slots[i].buf == 0)
+			slot = &slots[i];
+	if (slot == NULL)
+		return NULL;
+	if (slot->done == NULL &&
+	    real_cuEventCreate(&slot->done, CU_EVENT_DISABLE_TIMING) != CUDA_SUCCESS) {
+		slot->done = NULL;
+		return NULL;
+	}
+	/* Grow only an idle buffer; a busy one bounces in smaller chunks */
+	if (slot->size < want && idle(slot)) {
+		if (slot->buf != 0)
+			real_cuMemFree(slot->buf);
+		slot->size = 0;
+		if (real_cuMemAlloc(&slot->buf, want) != CUDA_SUCCESS)
+			slot->buf = 0;
+		else
+			slot->size = want;
+	}
+	return slot->buf != 0 ? slot : NULL;
+}
+
+/*
+ * Copy n bytes from src to dst, a host pointer, through a device buffer if src
+ * is managed: on stream (the default stream of the API family if NULL), then
+ * with copy_out, which keeps the caller's stream and sync semantics. Return 0
+ * if the caller should copy as usual.
+ */
+static int bounce_to_host(void *dst, CUdeviceptr src, size_t n, CUstream stream,
+	int per_thread, copy_out_func copy_out, CUresult *result)
+{
+	CUstream queue = stream ? stream : (per_thread ? CU_STREAM_PER_THREAD : NULL);
+	struct bounce_slot *slot = NULL;
+	struct bounce_pool *pool = NULL;
+	unsigned long long stream_id;
+	CUdeviceptr buf = 0;
+	size_t size = 0, off, chunk;
+	CUevent done = NULL;
+	unsigned int gen = 0;
+	CUresult recorded;
+
+	if (!bounce_copies || n < BOUNCE_MIN || !is_managed(src))
+		return 0;
+	true_or_exit(pthread_mutex_lock(&bounce_mutex) == 0);
+	if (pthread_mutex_trylock(&capture_mutex) == 0) {
+		if (active_captures == 0)
+			slot = bounce_slot_get(queue, n < BOUNCE_SLOT_MAX ? n : BOUNCE_SLOT_MAX,
+					       &stream_id, &pool);
+		true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
+	}
+	if (slot != NULL) {
+		slot->busy = 1;
+		slot->used = 1;
+		slot->stream_id = stream_id;
+		buf = slot->buf;
+		size = slot->size;
+		done = slot->done;
+		gen = pool->gen;
+	}
+	true_or_exit(pthread_mutex_unlock(&bounce_mutex) == 0);
+	if (slot == NULL)
+		return 0;
+
+	/* Not under bounce_mutex: a synchronous copy may wait for the GPU */
+	*result = CUDA_SUCCESS;
+	for (off = 0; off < n && *result == CUDA_SUCCESS; off += chunk) {
+		chunk = n - off < size ? n - off : size;
+		*result = real_cuMemcpyDtoDAsync(buf, src + off, chunk, queue);
+		if (*result == CUDA_SUCCESS)
+			*result = copy_out((char *)dst + off, buf, chunk, stream);
+	}
+	recorded = real_cuEventRecord(done, queue);
+
+	true_or_exit(pthread_mutex_lock(&bounce_mutex) == 0);
+	/* Unless its context went away meanwhile */
+	if (pool->gen == gen) {
+		slot->busy = 0;
+		/* Without done, only its stream can reuse it safely */
+		slot->recorded = recorded == CUDA_SUCCESS;
+	}
+	true_or_exit(pthread_mutex_unlock(&bounce_mutex) == 0);
+	return 1;
+}
+
+/*
+ * Forget the bounce buffers of ctx, which is going away, or gone. Free the
+ * idle ones first if it still exists.
+ */
+static void bounce_ctx_gone(CUcontext ctx, int still_exists)
+{
+	struct bounce_pool *pool;
+	CUcontext popped;
+	int i, j;
+
+	if (!bounce_copies || ctx == NULL)
+		return;
+	true_or_exit(pthread_mutex_lock(&bounce_mutex) == 0);
+	for (i = 0; i < BOUNCE_POOLS; i++) {
+		pool = &bounce_pools[i];
+		if (pool->ctx_id == 0 || pool->ctx != ctx)
+			continue;
+		if (still_exists && real_cuCtxPushCurrent(ctx) == CUDA_SUCCESS) {
+			for (j = 0; j < BOUNCE_SLOTS; j++) {
+				if (pool->slots[j].busy)
+					continue;
+				if (pool->slots[j].buf != 0)
+					real_cuMemFree(pool->slots[j].buf);
+				if (pool->slots[j].done != NULL)
+					real_cuEventDestroy(pool->slots[j].done);
+			}
+			real_cuCtxPopCurrent(&popped);
+		}
+		bounce_pool_forget(pool);
+	}
+	true_or_exit(pthread_mutex_unlock(&bounce_mutex) == 0);
+}
+
+/* The primary context of dev, if active, or NULL. */
+static CUcontext primary_ctx(CUdevice dev)
+{
+	unsigned int flags;
+	int active = 0;
+	CUcontext ctx;
+
+	if (!bounce_copies ||
+	    real_cuDevicePrimaryCtxGetState(dev, &flags, &active) != CUDA_SUCCESS ||
+	    !active || real_cuDevicePrimaryCtxRetain(&ctx, dev) != CUDA_SUCCESS)
+		return NULL;
+	real_cuDevicePrimaryCtxRelease_v2(dev);
+	return ctx;
+}
+
+CUresult cuCtxDestroy_v2(CUcontext ctx)
+{
+	if (real_cuCtxDestroy_v2 == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+	bounce_ctx_gone(ctx, 1);
+	return real_cuCtxDestroy_v2(ctx);
+}
+
+/* Other users may keep the primary context: only its last release ends it */
+CUresult cuDevicePrimaryCtxRelease_v2(CUdevice dev)
+{
+	CUcontext ctx;
+	CUresult result;
+
+	if (real_cuDevicePrimaryCtxRelease_v2 == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+	ctx = primary_ctx(dev);
+	result = real_cuDevicePrimaryCtxRelease_v2(dev);
+	if (ctx != NULL && primary_ctx(dev) == NULL)
+		bounce_ctx_gone(ctx, 0);
+	return result;
+}
+
+CUresult cuDevicePrimaryCtxReset_v2(CUdevice dev)
+{
+	if (real_cuDevicePrimaryCtxReset_v2 == NULL) return CUDA_ERROR_NOT_INITIALIZED;
+	bounce_ctx_gone(primary_ctx(dev), 1);
+	return real_cuDevicePrimaryCtxReset_v2(dev);
+}
+
+static CUresult out_dtoh(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	(void)stream;
+	return real_cuMemcpyDtoH(dst, src, n);
+}
+
+static CUresult out_dtoh_ptds(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	(void)stream;
+	return real_cuMemcpyDtoH_v2_ptds(dst, src, n);
+}
+
+static CUresult out_dtoh_async(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	return real_cuMemcpyDtoHAsync(dst, src, n, stream);
+}
+
+static CUresult out_dtoh_async_ptsz(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	return real_cuMemcpyDtoHAsync_v2_ptsz(dst, src, n, stream);
+}
+
+static CUresult out_memcpy(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	(void)stream;
+	return real_cuMemcpy((CUdeviceptr)dst, src, n);
+}
+
+static CUresult out_memcpy_ptds(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	(void)stream;
+	return real_cuMemcpy_ptds((CUdeviceptr)dst, src, n);
+}
+
+static CUresult out_memcpy_async(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	return real_cuMemcpyAsync((CUdeviceptr)dst, src, n, stream);
+}
+
+static CUresult out_memcpy_async_ptsz(void *dst, CUdeviceptr src, size_t n, CUstream stream)
+{
+	return real_cuMemcpyAsync_ptsz((CUdeviceptr)dst, src, n, stream);
+}
+
 /* Count a launch toward the pending kernel window. */
 static void count_launch(void)
 {
@@ -1009,7 +1382,9 @@ CUresult cuMemcpy(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount)
 
 	continue_with_lock();
 
-	result = real_cuMemcpy(dst, src, ByteCount);
+	if (!(bounce_copies && ByteCount >= BOUNCE_MIN && is_host(dst) &&
+	      bounce_to_host((void *)dst, src, ByteCount, NULL, 0, out_memcpy, &result)))
+		result = real_cuMemcpy(dst, src, ByteCount);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpy));
 	submit_done();
 
@@ -1026,7 +1401,9 @@ CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount,
 
 	continue_with_lock();
 
-	result = real_cuMemcpyAsync(dst, src, ByteCount, hStream);
+	if (!(bounce_copies && ByteCount >= BOUNCE_MIN && is_host(dst) &&
+	      bounce_to_host((void *)dst, src, ByteCount, hStream, 0, out_memcpy_async, &result)))
+		result = real_cuMemcpyAsync(dst, src, ByteCount, hStream);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyAsync));
 	submit_done();
 
@@ -1042,7 +1419,8 @@ CUresult cuMemcpyDtoH(void *dstHost, CUdeviceptr srcDevice, size_t ByteCount)
 	if (real_cuMemcpyDtoH == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
 	continue_with_lock();
-	result = real_cuMemcpyDtoH(dstHost, srcDevice, ByteCount);
+	if (!bounce_to_host(dstHost, srcDevice, ByteCount, NULL, 0, out_dtoh, &result))
+		result = real_cuMemcpyDtoH(dstHost, srcDevice, ByteCount);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyDtoH));
 	submit_done();
 
@@ -1059,7 +1437,8 @@ CUresult cuMemcpyDtoHAsync(void* dstHost, CUdeviceptr srcDevice,
 	if (real_cuMemcpyDtoHAsync == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
 	continue_with_lock();
-	result = real_cuMemcpyDtoHAsync(dstHost, srcDevice, ByteCount, hStream);
+	if (!bounce_to_host(dstHost, srcDevice, ByteCount, hStream, 0, out_dtoh_async, &result))
+		result = real_cuMemcpyDtoHAsync(dstHost, srcDevice, ByteCount, hStream);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemcpyDtoHAsync));
 	submit_done();
 
@@ -1143,7 +1522,9 @@ CUresult cuMemcpy_ptds(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount)
 	if (real_cuMemcpy_ptds == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
 	continue_with_lock();
-	result = real_cuMemcpy_ptds(dst, src, ByteCount);
+	if (!(bounce_copies && ByteCount >= BOUNCE_MIN && is_host(dst) &&
+	      bounce_to_host((void *)dst, src, ByteCount, NULL, 1, out_memcpy_ptds, &result)))
+		result = real_cuMemcpy_ptds(dst, src, ByteCount);
 	cuda_driver_check_error(result, "cuMemcpy_ptds");
 	submit_done();
 
@@ -1158,7 +1539,9 @@ CUresult cuMemcpyAsync_ptsz(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount,
 	if (real_cuMemcpyAsync_ptsz == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
 	continue_with_lock();
-	result = real_cuMemcpyAsync_ptsz(dst, src, ByteCount, hStream);
+	if (!(bounce_copies && ByteCount >= BOUNCE_MIN && is_host(dst) &&
+	      bounce_to_host((void *)dst, src, ByteCount, hStream, 1, out_memcpy_async_ptsz, &result)))
+		result = real_cuMemcpyAsync_ptsz(dst, src, ByteCount, hStream);
 	cuda_driver_check_error(result, "cuMemcpyAsync_ptsz");
 	submit_done();
 
@@ -1172,7 +1555,8 @@ CUresult cuMemcpyDtoH_v2_ptds(void *dstHost, CUdeviceptr srcDevice, size_t ByteC
 	if (real_cuMemcpyDtoH_v2_ptds == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
 	continue_with_lock();
-	result = real_cuMemcpyDtoH_v2_ptds(dstHost, srcDevice, ByteCount);
+	if (!bounce_to_host(dstHost, srcDevice, ByteCount, NULL, 1, out_dtoh_ptds, &result))
+		result = real_cuMemcpyDtoH_v2_ptds(dstHost, srcDevice, ByteCount);
 	cuda_driver_check_error(result, "cuMemcpyDtoH_v2_ptds");
 	submit_done();
 
@@ -1187,7 +1571,8 @@ CUresult cuMemcpyDtoHAsync_v2_ptsz(void *dstHost, CUdeviceptr srcDevice,
 	if (real_cuMemcpyDtoHAsync_v2_ptsz == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
 	continue_with_lock();
-	result = real_cuMemcpyDtoHAsync_v2_ptsz(dstHost, srcDevice, ByteCount, hStream);
+	if (!bounce_to_host(dstHost, srcDevice, ByteCount, hStream, 1, out_dtoh_async_ptsz, &result))
+		result = real_cuMemcpyDtoHAsync_v2_ptsz(dstHost, srcDevice, ByteCount, hStream);
 	cuda_driver_check_error(result, "cuMemcpyDtoHAsync_v2_ptsz");
 	submit_done();
 
@@ -1515,6 +1900,9 @@ static void *get_variant_hook(const char *symbol)
 #define LOCKED_NAME(name) {#name, (void *)name},
 #define LOCKED_NAMES(name, suffix, params, args) LOCKED_NAME(name) LOCKED_NAME(name##suffix)
 		LOCKED_FUNCTIONS(LOCKED_NAMES)
+		{"cuCtxDestroy_v2", (void *)cuCtxDestroy_v2},
+		{"cuDevicePrimaryCtxRelease_v2", (void *)cuDevicePrimaryCtxRelease_v2},
+		{"cuDevicePrimaryCtxReset_v2", (void *)cuDevicePrimaryCtxReset_v2},
 		{"cuLaunchKernelEx", (void *)cuLaunchKernelEx},
 		{"cuLaunchKernelEx_ptsz", (void *)cuLaunchKernelEx_ptsz},
 		{"cuLaunchCooperativeKernel", (void *)cuLaunchCooperativeKernel},
@@ -1603,6 +1991,9 @@ static void *hook_for_real(const char *symbol, void *fn)
 #define LOCKED_PTR(name) {(void *)real_##name, (void *)name},
 #define LOCKED_PTRS(name, suffix, params, args) LOCKED_PTR(name) LOCKED_PTR(name##suffix)
 		LOCKED_FUNCTIONS(LOCKED_PTRS)
+		{(void *)real_cuCtxDestroy_v2, (void *)cuCtxDestroy_v2},
+		{(void *)real_cuDevicePrimaryCtxRelease_v2, (void *)cuDevicePrimaryCtxRelease_v2},
+		{(void *)real_cuDevicePrimaryCtxReset_v2, (void *)cuDevicePrimaryCtxReset_v2},
 		{(void *)real_cuLaunchKernelEx, (void *)cuLaunchKernelEx},
 		{(void *)real_cuLaunchKernelEx_ptsz, (void *)cuLaunchKernelEx_ptsz},
 		{(void *)real_cuLaunchCooperativeKernel, (void *)cuLaunchCooperativeKernel},

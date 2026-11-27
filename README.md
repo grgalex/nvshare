@@ -25,6 +25,7 @@ I've written a [Medium article](https://grgalex.medium.com/gpu-virtualization-in
   - [`nvshare` components](#components)
   - [Some Details on `nvshare-scheduler`](#details_scheduler)
   - [Memory Oversubscription For a Single Process](#single_oversub)
+  - [Copies From the GPU to the Host](#bounce_copies)
   - [The Scheduler's Time Quantum (TQ)](#scheduler_tq)
 - [Further Reading](#further_reading)
 - [Deploy on a Local System](#deploy_local)
@@ -116,6 +117,14 @@ The anti-thrashing mode of nvshare-scheduler is enabled by default. You can conf
 If you get a `CUDA_ERROR_OUT_OF_MEMORY` it means that your application tried to allocate more memory than the total capacity of the GPU.
 
 You can set the `NVSHARE_ENABLE_SINGLE_OVERSUB=1` environment variable to enable a single process to use more memory than is physically available on the GPU. This can lead to degraded performance.
+
+<a name="bounce_copies"/>
+
+### Copies From the GPU to the Host
+
+`nvshare` turns the GPU memory of each application into managed (unified) memory, so that it can move it between applications. The CUDA driver copies managed memory to the host more slowly than regular GPU memory, without using the GPU's copy engines, and several times more slowly still into host memory on a NUMA node other than the GPU's.
+
+To avoid this, `nvshare` copies such data to buffers of regular GPU memory first (up to 4 buffers of 16 MiB per application), and from there to the host. These buffers stay allocated on the GPU and aren't swapped out like the rest of the application's memory. To copy directly instead, set the `NVSHARE_DISABLE_BOUNCE_COPIES=1` environment variable.
 
 <a name="scheduler_tq"/>
 
@@ -583,11 +592,11 @@ kubectl delete -f https://raw.githubusercontent.com/grgalex/nvshare/main/kuberne
 
 Latest changes (0.2.0, unreleased):
 
+- Copies of GPU memory to the host are several times faster: they go through a buffer of regular GPU memory instead of from managed memory, which the driver copies slowly, especially across NUMA nodes (`NVSHARE_DISABLE_BOUNCE_COPIES`). This made Ollama decode up to 26% slower.
 - An idle application gives the GPU back once it has submitted no work for 5 seconds (`NVSHARE_EARLY_RELEASE_SECONDS`) and its work has finished. It no longer gives it back while its work still runs or a launch is under way, or keeps it because NVML shows other processes using the GPU, and checking no longer delays its launches. nvshare no longer uses NVML.
 - Memsets, 2D/3D, peer, array and batched copies, prefetches, discards and decompressions wait for the GPU lock too.
 - Looking up a driver function that the driver lacks now finds nothing, like without nvshare, so applications can fall back to what the driver has (#18).
 - Fix `cudaGetDriverEntryPoint()` with CUDA 12 runtimes: it now reports a missing symbol through its status, like without nvshare, instead of failing.
-- Applications built for the per-thread default stream (e.g., `nvcc --default-stream per-thread`) keep it under nvshare, and their launches and copies wait for the GPU lock.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
