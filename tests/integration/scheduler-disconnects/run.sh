@@ -15,8 +15,9 @@
 # limitations under the License.
 #
 #
-# Built with AddressSanitizer, the scheduler never touches the memory of a
-# client it has removed, and keeps scheduling the others.
+# The scheduler survives clients that disappear, also several at once, and
+# keeps scheduling the others. With AddressSanitizer, it never touches the
+# memory of a client it has removed.
 
 . "$(dirname "$0")/../../lib.sh"
 
@@ -106,6 +107,12 @@ no_asan_report() {
 	not_grep "ERROR: AddressSanitizer" "$SCHEDULER_LOG"
 }
 
+start_scheduler
+"$NVSHARE_BIN/nvsharectl" -T 120
+both_die
+check "both die at once: the scheduler survives" kill -0 "$SCHEDULER_PID"
+check "both die at once: it keeps scheduling" scheduler_works
+
 # The scheduler built with AddressSanitizer, if the compiler can
 ASAN=$TEST_TMP/asan
 mkdir "$ASAN"
@@ -115,7 +122,9 @@ if ! gcc -g -O1 -fsanitize=address -fno-omit-frame-pointer -std=gnu99 \
      "$NVSHARE_ROOT/src/comm.c" "$NVSHARE_ROOT/src/common.c" -lpthread \
      >"$TEST_TMP/asan-build.log" 2>&1; then
 	cat "$TEST_TMP/asan-build.log"
-	skip_all "no AddressSanitizer"
+	echo "# No AddressSanitizer: skipping its checks"
+	done_testing
+	exit 0
 fi
 export ASAN_OPTIONS=detect_leaks=0
 
@@ -124,10 +133,7 @@ one_dies
 check "asan, one dies: no use of freed memory" no_asan_report
 check "asan, one dies: it keeps scheduling" scheduler_works
 
-# Not to depend on how the scheduler handles SIGPIPE, it ignores it here
-trap '' PIPE
 restart_scheduler "$ASAN"
-trap - PIPE
 both_die
 check "asan, both die at once: no use of freed memory" no_asan_report
 check "asan, both die at once: it keeps scheduling" scheduler_works

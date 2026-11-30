@@ -204,10 +204,10 @@ int nvshare_accept(int lsock, int *rsock)
 }
 
 
-/* Send a message on a non-blocking socket. */
+/* Send a message on a non-blocking socket. A gone peer is EPIPE, not SIGPIPE. */
 ssize_t nvshare_send_noblock(int rsock, const void *msg_p, size_t count)
 {
-	return RETRY_INTR(write(rsock, msg_p, count));
+	return RETRY_INTR(send(rsock, msg_p, count, MSG_NOSIGNAL));
 }
 
 

@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 
 #include "common.h"
 
@@ -79,7 +80,8 @@ ssize_t write_whole(int fd, const void *buf, size_t cnt)
 
 
 	while (cnt > 0) {
-		ret = RETRY_INTR(write(fd, buf, cnt));
+		/* Only used on sockets: a gone peer is EPIPE, not SIGPIPE */
+		ret = RETRY_INTR(send(fd, buf, cnt, MSG_NOSIGNAL));
 		if (ret < 0)
 			return ret;
 		buf = (char *)buf + ret; /* Be pedantic, cast void pointer to char* */
