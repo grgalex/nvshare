@@ -56,6 +56,27 @@ scheduler_works() {
 	[ "$rc" -eq 0 ] && grep -qx "got lock" "$TEST_TMP/after.log"
 }
 
+# The lock holder and the client waiting for it die while the scheduler
+# can't react, so it sees both go in one batch of events: it hands the lock
+# to the second after removing the first.
+both_die() {
+	local holder waiter
+	start_app holder hold 60
+	holder=$APP_PID
+	wait_lines "$TEST_TMP/holder.log" "^holding" 1 || die "the holder didn't get the lock"
+	start_app waiter wait
+	waiter=$APP_PID
+	wait_lines "$SCHEDULER_LOG" "Received REQ_LOCK" 2 || die "the waiter didn't ask for the lock"
+	kill -STOP "$SCHEDULER_PID"
+	kill -9 "$holder"
+	sleep 0.2
+	kill -9 "$waiter"
+	sleep 0.3
+	kill -CONT "$SCHEDULER_PID"
+	wait "$holder" "$waiter" || true
+	wait_lines "$SCHEDULER_LOG" "Removing client" 2 || true
+}
+
 # One client goes while another is registered.
 one_dies() {
 	local first
@@ -102,5 +123,13 @@ restart_scheduler "$ASAN"
 one_dies
 check "asan, one dies: no use of freed memory" no_asan_report
 check "asan, one dies: it keeps scheduling" scheduler_works
+
+# Not to depend on how the scheduler handles SIGPIPE, it ignores it here
+trap '' PIPE
+restart_scheduler "$ASAN"
+trap - PIPE
+both_die
+check "asan, both die at once: no use of freed memory" no_asan_report
+check "asan, both die at once: it keeps scheduling" scheduler_works
 
 done_testing

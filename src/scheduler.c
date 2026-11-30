@@ -70,6 +70,8 @@ struct nvshare_request {
 };
 
 struct nvshare_client *clients = NULL;
+/* Deleted, freed once the batch of events that may name them is handled */
+static struct nvshare_client *dead_clients = NULL;
 struct nvshare_request *requests = NULL;
 
 void *timer_thr_fn(void *arg __attribute__((unused)));
@@ -82,6 +84,7 @@ static int register_client(struct nvshare_client *client, const struct message *
 static int has_registered(struct nvshare_client *client);
 static void client_id_as_string(char *buf, size_t buflen, uint64_t id);
 static void delete_client(struct nvshare_client *client);
+static void free_dead_clients(void);
 static void insert_req(struct nvshare_client *client);
 static void remove_req(struct nvshare_client *client);
 
@@ -98,6 +101,10 @@ static void client_id_as_string(char *buf, size_t buflen, uint64_t id)
 	else snprintf(buf, buflen, "%016" PRIx64, id);
 }
 
+/*
+ * Events for it may still be pending in the batch being handled, so keep its
+ * memory until the batch is done.
+ */
 static void delete_client(struct nvshare_client *client)
 {
 	int cfd = client->fd;
@@ -108,12 +115,24 @@ static void delete_client(struct nvshare_client *client)
 	log_info("Removing client %s", id_str);
 	remove_req(client);
 	LL_DELETE(clients, client);
-	free(client);
+	client->fd = -1;
+	LL_PREPEND(dead_clients, client);
 
 	true_or_exit(epoll_ctl(epoll_fd, EPOLL_CTL_DEL, cfd, NULL) == 0);
 	/* See man close(2) for EINTR behavior on Linux */
 	if (close(cfd) < 0 && errno != EINTR)
 		log_fatal_errno("Failed to close FD %d", cfd);
+}
+
+/* Free the clients deleted while handling a batch of events. */
+static void free_dead_clients(void)
+{
+	struct nvshare_client *c, *tmp;
+
+	LL_FOREACH_SAFE(dead_clients, c, tmp) {
+		LL_DELETE(dead_clients, c);
+		free(c);
+	}
 }
 
 static void insert_req(struct nvshare_client *client)
@@ -663,6 +682,9 @@ int main(int argc __attribute__((unused)), char *argv[] __attribute__((unused)))
 
 			} else { /* Some event other than new connection */
 				client = (struct nvshare_client *)events[i].data.ptr;
+				/* Deleted earlier in this batch */
+				if (client->fd < 0)
+					continue;
 
 				/* Check for incoming messages */
 				if (events[i].events & EPOLLIN) {
@@ -687,6 +709,7 @@ int main(int argc __attribute__((unused)), char *argv[] __attribute__((unused)))
 
 			}
 		}
+		free_dead_clients();
 		true_or_exit(pthread_mutex_unlock(&global_mutex) == 0);
 	}
 
