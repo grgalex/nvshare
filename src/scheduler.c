@@ -102,20 +102,13 @@ static void delete_client(struct nvshare_client *client)
 {
 	int cfd = client->fd;
 	char id_str[HEX_STR_LEN(client->id)];
-	struct nvshare_client *tmp, *c;
 
 
 	client_id_as_string(id_str, sizeof(id_str), client->id);
 	log_info("Removing client %s", id_str);
 	remove_req(client);
-
-	/* Remove from clients list */
-	LL_FOREACH_SAFE(clients, c, tmp) {
-		if (c->fd == client->fd) {
-			LL_DELETE(clients, c);
-			free(c);
-		}
-	}
+	LL_DELETE(clients, client);
+	free(client);
 
 	true_or_exit(epoll_ctl(epoll_fd, EPOLL_CTL_DEL, cfd, NULL) == 0);
 	/* See man close(2) for EINTR behavior on Linux */
