@@ -147,7 +147,8 @@ static int nvshare_unix_connect(int *sock, const char *path, int socket_type)
 	ret = connect(*sock, (struct sockaddr *)&addr, sizeof(addr));
 	if (ret != 0) {
 		ret = -errno;
-		log_info("Failed to connect to UNIX socket at %s\n", path);
+		log_debug("Failed to connect to UNIX socket at %s: %s", path,
+			  strerror(-ret));
 		goto out_with_sock;
 	}
 

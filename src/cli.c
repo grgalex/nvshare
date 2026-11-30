@@ -95,7 +95,8 @@ static int change_tq(int newtq)
 
 	ret = 0;
 	if (nvshare_connect(&rsock, nvscheduler_socket_path) != 0)
-		log_fatal("nvshare_connect() failed");
+		log_fatal("Can't connect to nvshare-scheduler at %s: %s",
+			  nvscheduler_socket_path, strerror(errno));
 	if (write_whole(rsock, &msg, sizeof(msg)) != sizeof(msg))
 		ret = -1;
 	true_or_exit(close(rsock) == 0);
@@ -116,7 +117,9 @@ static int change_status(int status)
 	msg.id = 0xBEEF;
 
 	ret = 0;
-	true_or_exit(nvshare_connect(&rsock, nvscheduler_socket_path) == 0);
+	if (nvshare_connect(&rsock, nvscheduler_socket_path) != 0)
+		log_fatal("Can't connect to nvshare-scheduler at %s: %s",
+			  nvscheduler_socket_path, strerror(errno));
 	if (write_whole(rsock, &msg, sizeof(msg)) != sizeof(msg))
 		ret = -1;
 	true_or_exit(close(rsock) == 0);

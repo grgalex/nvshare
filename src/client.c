@@ -60,6 +60,7 @@ char nvscheduler_socket_path[NVSHARE_SOCK_PATH_MAX];
  */
 #define ENV_NVSHARE_EARLY_RELEASE_SECONDS "NVSHARE_EARLY_RELEASE_SECONDS"
 #define BUSY_SYNC_NS 10000000ULL /* A sync this long waited for our work */
+#define SCHEDULER_RETRY_SECONDS 1
 static uint64_t idle_ns = 5000000000ULL;
 static int inflight;		/* Submissions past the lock, not done yet */
 static uint64_t submit_gen;	/* Submissions past the lock, ever */
@@ -110,7 +111,9 @@ void continue_with_lock(void)
 		 */
 		if (need_lock == 0) {
 			need_lock = 1;
-			true_or_exit(write_whole(rsock, &req_lock_msg, sizeof(req_lock_msg)) == sizeof(req_lock_msg));
+			/* If the scheduler is gone, the client thread lets us go on */
+			if (write_whole(rsock, &req_lock_msg, sizeof(req_lock_msg)) != sizeof(req_lock_msg))
+				log_debug("Failed to send %s", message_type_string[req_lock_msg.type]);
 		}
 
 		true_or_exit(pthread_cond_wait(&own_lock_cv, &global_mutex) == 0);
@@ -229,6 +232,9 @@ void initialize_client(void)
 	true_or_exit(pthread_mutex_init(&global_mutex, NULL) == 0);
 	true_or_exit(sem_init(&got_initial_sched_status, 0, 0) == 0);
 
+	memset(&req_lock_msg, 0, sizeof(req_lock_msg));
+	req_lock_msg.type = REQ_LOCK;
+
 	/* Client thread. */
 	true_or_exit(pthread_create(&client_tid, NULL, client_fn, NULL) == 0);
 
@@ -237,26 +243,73 @@ void initialize_client(void)
 
 	true_or_exit(pthread_create(&release_early_thread_tid, NULL,
 		     release_early_fn, NULL) == 0);
-
-	memset(&req_lock_msg, 0, sizeof(req_lock_msg));
-	req_lock_msg.type = REQ_LOCK;
-	req_lock_msg.id = nvshare_client_id;
 }
 
+
+/*
+ * Without a scheduler, work as if it were off: hold the lock and let anyone
+ * waiting for it go on. Called with global_mutex.
+ */
+static void lose_scheduler(void)
+{
+	if (rsock >= 0 && close(rsock) != 0)
+		log_debug("Failed to close the scheduler socket: %s", strerror(errno));
+	rsock = -1;
+	scheduler_on = 0;
+	own_lock = 1;
+	need_lock = 0;
+	true_or_exit(pthread_cond_broadcast(&own_lock_cv) == 0);
+}
+
+/* Connect and register with the scheduler, and take on its status. */
+static int scheduler_connect(const struct message *reg)
+{
+	struct message in_msg;
+	uint64_t id;
+	int sock;
+
+	if (nvshare_connect(&sock, nvscheduler_socket_path) != 0)
+		return -1;
+	if (write_whole(sock, reg, sizeof(*reg)) != sizeof(*reg) ||
+	    nvshare_receive_block(sock, &in_msg, sizeof(in_msg)) != sizeof(in_msg) ||
+	    (in_msg.type != SCHED_ON && in_msg.type != SCHED_OFF) ||
+	    sscanf(in_msg.data, "%" SCNx64, &id) != 1) {
+		log_debug("Failed to register with the scheduler");
+		if (close(sock) != 0)
+			log_debug("Failed to close the scheduler socket: %s", strerror(errno));
+		return -1;
+	}
+	log_debug("Received %s", message_type_string[in_msg.type]);
+
+	true_or_exit(pthread_mutex_lock(&global_mutex) == 0);
+	rsock = sock;
+	nvshare_client_id = id;
+	req_lock_msg.id = id;
+	scheduler_on = in_msg.type == SCHED_ON;
+	own_lock = !scheduler_on;
+	need_lock = 0;
+	/* Anyone waiting for the lock asks this scheduler for it */
+	true_or_exit(pthread_cond_broadcast(&own_lock_cv) == 0);
+	true_or_exit(pthread_mutex_unlock(&global_mutex) == 0);
+	log_info("Client ID = %016" PRIx64, id);
+	return 0;
+}
 
 /* The nvshare client main thread.
  *
  * Does the following:
  * 1. Registers client to the nvshare-scheduler
  * 2. Listens for messages from the nvshare-scheduler on a persistent connection
+ * 3. Without a scheduler, lets the app run and retries until it's back
  */
 void *client_fn(void *arg __attribute__((unused)))
 {
 	struct message in_msg;
 	struct message out_msg;
+	struct message reg;
 
-	memset(&out_msg, 0, sizeof(out_msg));
-	out_msg.id = 1234;
+	memset(&reg, 0, sizeof(reg));
+	reg.id = 1234;
 
 	/*
 	 * Block every signal for this thread. We want the main thread of the
@@ -267,65 +320,46 @@ void *client_fn(void *arg __attribute__((unused)))
 	true_or_exit(pthread_sigmask(SIG_SETMASK, &signal_set, NULL) == 0);
 
 	if (getenv("KUBERNETES_SERVICE_HOST")) {
-		read_pod_namespace(out_msg.pod_namespace, sizeof(out_msg.pod_namespace));
-		read_pod_name(out_msg.pod_name, sizeof(out_msg.pod_name));
+		read_pod_namespace(reg.pod_namespace, sizeof(reg.pod_namespace));
+		read_pod_name(reg.pod_name, sizeof(reg.pod_name));
 	} else {
-		strlcpy(out_msg.pod_namespace, "none", sizeof(out_msg.pod_namespace));
-		strlcpy(out_msg.pod_name, "none", sizeof(out_msg.pod_name));
+		strlcpy(reg.pod_namespace, "none", sizeof(reg.pod_namespace));
+		strlcpy(reg.pod_name, "none", sizeof(reg.pod_name));
 	}
 
-	log_debug("NVSHARE_POD_NAME = %s", out_msg.pod_name);
-	log_debug("NVSHARE_POD_NAMESPACE = %s", out_msg.pod_namespace);
+	log_debug("NVSHARE_POD_NAME = %s", reg.pod_name);
+	log_debug("NVSHARE_POD_NAMESPACE = %s", reg.pod_namespace);
 
 	true_or_exit(nvshare_get_scheduler_path(nvscheduler_socket_path) == 0);
 
-	out_msg.type = REGISTER;
-
-	true_or_exit(nvshare_connect(&rsock, nvscheduler_socket_path) == 0);
-	true_or_exit(write_whole(rsock, &out_msg, sizeof(out_msg)) == sizeof(out_msg));
-	log_debug("Sent %s", message_type_string[out_msg.type]);
-
-	/*
-	 * Obtain the inital nvshare-scheduler status
-	 */
-	true_or_exit(nvshare_receive_block(rsock, &in_msg, sizeof(in_msg)) == sizeof(in_msg));
-	switch (in_msg.type) {
-	case SCHED_ON:
-		log_debug("Received %s", message_type_string[in_msg.type]);
-
-		true_or_exit(sscanf(in_msg.data, "%" SCNx64, &nvshare_client_id) == 1);
-		log_info("Successfully initialized nvshare GPU (version %s)", NVSHARE_VERSION);
-		log_info("Client ID = %016" PRIx64, nvshare_client_id);
-		scheduler_on = 1;
-		own_lock = 0;
-		need_lock = 0;
-		break;
-
-	case SCHED_OFF:
-		log_debug("Received %s", message_type_string[in_msg.type]);
-
-		true_or_exit(sscanf(in_msg.data, "%" SCNx64, &nvshare_client_id) == 1);
-		log_info("Successfully initialized nvshare GPU (version %s)", NVSHARE_VERSION);
-		log_info("Client ID = %016" PRIx64, nvshare_client_id);
-		scheduler_on = 0;
-		own_lock = 1;
-		need_lock = 0;
-
-		break;
-	default:
-		log_fatal("Got message with type (%d) instead of initial"
-			  " nvshare-scheduler status", (int)in_msg.type);
-		break;
+	reg.type = REGISTER;
+	rsock = -1;
+	log_info("Successfully initialized nvshare GPU (version %s)", NVSHARE_VERSION);
+	if (scheduler_connect(&reg) != 0) {
+		log_warn("No nvshare-scheduler at %s, running without it until it starts",
+			 nvscheduler_socket_path);
+		true_or_exit(pthread_mutex_lock(&global_mutex) == 0);
+		lose_scheduler();
+		true_or_exit(pthread_mutex_unlock(&global_mutex) == 0);
 	}
-
-	/* The ID will not change henceforth. Fill it in now. */
 	memset(&out_msg, 0, sizeof(out_msg));
-	out_msg.id = nvshare_client_id;
-
 	true_or_exit(sem_post(&got_initial_sched_status) == 0);
 
 	while (1) {
-		true_or_exit(nvshare_receive_block(rsock, &in_msg, sizeof(in_msg)) == sizeof(in_msg));
+		/* Only this thread changes rsock */
+		if (rsock < 0) {
+			sleep(SCHEDULER_RETRY_SECONDS);
+			if (scheduler_connect(&reg) == 0)
+				log_info("Connected to nvshare-scheduler again");
+			continue;
+		}
+		if (nvshare_receive_block(rsock, &in_msg, sizeof(in_msg)) != sizeof(in_msg)) {
+			log_warn("Lost nvshare-scheduler, running without it until it's back");
+			true_or_exit(pthread_mutex_lock(&global_mutex) == 0);
+			lose_scheduler();
+			true_or_exit(pthread_mutex_unlock(&global_mutex) == 0);
+			continue;
+		}
 		true_or_exit(pthread_mutex_lock(&global_mutex) == 0);
 
 		switch (in_msg.type) {
@@ -361,8 +395,13 @@ void *client_fn(void *arg __attribute__((unused)))
 						usleep(100);
 					cuda_sync_context(); /* Ensure all submitted work done */
 					out_msg.type = LOCK_RELEASED;
-					true_or_exit(write_whole(rsock, &out_msg, sizeof(out_msg)) == sizeof(out_msg));
-					log_debug("Sent %s", message_type_string[out_msg.type]);
+					out_msg.id = nvshare_client_id;
+					if (write_whole(rsock, &out_msg, sizeof(out_msg)) == sizeof(out_msg)) {
+						log_debug("Sent %s", message_type_string[out_msg.type]);
+					} else {
+						log_warn("Lost nvshare-scheduler, running without it until it's back");
+						lose_scheduler();
+					}
 				}
 				true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
 			}
@@ -444,7 +483,6 @@ void *release_early_fn(void *arg __attribute__((unused)))
 	CUresult cu_err;
 
 	release_msg.type = LOCK_RELEASED;
-	release_msg.id = nvshare_client_id;
 
 	/*
 	 * Block every signal for this thread. We want the main thread of the
@@ -499,7 +537,10 @@ void *release_early_fn(void *arg __attribute__((unused)))
 		if (!lock_out_captures())
 			continue;
 		log_debug("Releasing the lock early due to inactivity");
-		true_or_exit(write_whole(rsock, &release_msg, sizeof(release_msg)) == sizeof(release_msg));
+		release_msg.id = nvshare_client_id;
+		/* If the scheduler is gone, the client thread takes over */
+		if (write_whole(rsock, &release_msg, sizeof(release_msg)) != sizeof(release_msg))
+			log_debug("Failed to send %s", message_type_string[release_msg.type]);
 		own_lock = 0;
 		/* A DROP_LOCK waiting for a capture to end has nothing left to do */
 		true_or_exit(pthread_cond_broadcast(&capture_cv) == 0);

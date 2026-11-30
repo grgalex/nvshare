@@ -108,6 +108,8 @@ However, when the combined memory usage exceeds the total GPU memory, `nvshare-s
 
 The anti-thrashing mode of nvshare-scheduler is enabled by default. You can configure this using `nvsharectl`. We currently have no way of automatically detecting thrashing, therefore we must toggle the scheduler on/off manually.
 
+If the scheduler isn't running, applications still run, without it, until it's back. See [Advanced Usage](docs/advanced-usage.md#when-the-scheduler-isnt-running).
+
 <a name="single_oversub"/>
 
 ### Memory Oversubscription For a Single Process
@@ -592,11 +594,11 @@ kubectl delete -f https://raw.githubusercontent.com/grgalex/nvshare/main/kuberne
 
 Latest changes (0.2.0, unreleased):
 
+- Applications keep running when the scheduler isn't running or stops, instead of exiting, and go back to it once it's back. See `docs/advanced-usage.md`.
 - The scheduler survives clients that disconnect, also several at once: it no longer dies of `SIGPIPE` or uses freed memory when it removes them (#30).
 - Copies of GPU memory to the host are several times faster: they go through a buffer of regular GPU memory instead of from managed memory, which the driver copies slowly, especially across NUMA nodes (`NVSHARE_DISABLE_BOUNCE_COPIES`). This made Ollama decode up to 26% slower.
 - An idle application gives the GPU back once it has submitted no work for 5 seconds (`NVSHARE_EARLY_RELEASE_SECONDS`) and its work has finished. It no longer gives it back while its work still runs or a launch is under way, or keeps it because NVML shows other processes using the GPU, and checking no longer delays its launches. nvshare no longer uses NVML.
 - Memsets, 2D/3D, peer, array and batched copies, prefetches, discards and decompressions wait for the GPU lock too.
-- Looking up a driver function that the driver lacks now finds nothing, like without nvshare, so applications can fall back to what the driver has (#18).
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
