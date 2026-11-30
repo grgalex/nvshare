@@ -187,6 +187,8 @@ typedef CUresult (*cuEventCreate_func)(CUevent *phEvent, unsigned int Flags);
 typedef CUresult (*cuEventRecord_func)(CUevent hEvent, CUstream hStream);
 typedef CUresult (*cuEventQuery_func)(CUevent hEvent);
 typedef CUresult (*cuCtxGetId_func)(CUcontext ctx, unsigned long long *ctxId);
+typedef void (*CUhostFn)(void *userData);
+typedef CUresult (*cuLaunchHostFunc_func)(CUstream hStream, CUhostFn fn, void *userData);
 typedef CUresult (*cuStreamGetId_func)(CUstream hStream, unsigned long long *streamId);
 typedef CUresult (*cuEventDestroy_func)(CUevent hEvent);
 typedef CUresult (*cuCtxDestroy_func)(CUcontext ctx);

@@ -103,6 +103,8 @@ static cuEventCreate_func real_cuEventCreate;
 static cuEventRecord_func real_cuEventRecord;
 static cuEventQuery_func real_cuEventQuery;
 static cuCtxGetId_func real_cuCtxGetId;
+static cuLaunchHostFunc_func real_cuLaunchHostFunc;
+static cuLaunchHostFunc_func real_cuLaunchHostFunc_ptsz;
 static cuStreamGetId_func real_cuStreamGetId;
 static cuEventDestroy_func real_cuEventDestroy;
 static cuCtxPushCurrent_func real_cuCtxPushCurrent;
@@ -381,6 +383,8 @@ static void bootstrap_cuda(void)
 	real_cuEventRecord = (cuEventRecord_func)optional_sym(cuda_handle, "cuEventRecord");
 	real_cuEventQuery = (cuEventQuery_func)optional_sym(cuda_handle, "cuEventQuery");
 	real_cuCtxGetId = (cuCtxGetId_func)optional_sym(cuda_handle, "cuCtxGetId");
+	real_cuLaunchHostFunc = (cuLaunchHostFunc_func)optional_sym(cuda_handle, "cuLaunchHostFunc");
+	real_cuLaunchHostFunc_ptsz = (cuLaunchHostFunc_func)optional_sym(cuda_handle, "cuLaunchHostFunc_ptsz");
 	real_cuStreamGetId = (cuStreamGetId_func)optional_sym(cuda_handle, "cuStreamGetId");
 	real_cuEventDestroy = (cuEventDestroy_func)optional_sym(cuda_handle, "cuEventDestroy_v2");
 	real_cuCtxPushCurrent = (cuCtxPushCurrent_func)optional_sym(cuda_handle, "cuCtxPushCurrent_v2");
@@ -1734,8 +1738,72 @@ CUresult cuLaunchCooperativeKernel_ptsz(CUfunction f, unsigned int gridDimX,
 		hStream ? hStream : CU_STREAM_PER_THREAD);
 }
 
+/*
+ * A sync can return before a graph's copies from managed memory to the host
+ * have landed (NVIDIA driver bug). Work queued after the graph on its stream
+ * makes the sync wait for them: a 1-byte memset, or a host function if there
+ * is no context id or memory for the memset.
+ */
+#define FENCE_CTXS 64
+
+static pthread_mutex_t fence_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct { unsigned long long ctx_id; CUdeviceptr buf; } fences[FENCE_CTXS];
+static int fence_next;
+
+static void fence_noop(void *data)
+{
+	(void)data;
+}
+
+/* A byte of device memory in the current context, or 0. */
+static CUdeviceptr fence_buf(void)
+{
+	unsigned long long id;
+	CUdeviceptr buf = 0;
+	CUcontext ctx;
+	int i;
+
+	if (real_cuCtxGetId == NULL || real_cuMemAlloc == NULL ||
+	    real_cuCtxGetCurrent(&ctx) != CUDA_SUCCESS || ctx == NULL ||
+	    real_cuCtxGetId(ctx, &id) != CUDA_SUCCESS)
+		return 0;
+	true_or_exit(pthread_mutex_lock(&fence_mutex) == 0);
+	for (i = 0; i < FENCE_CTXS && buf == 0; i++)
+		if (fences[i].ctx_id == id)
+			buf = fences[i].buf;
+	/*
+	 * Allocating during a capture breaks it. Ids aren't reused; an evicted
+	 * context that still exists keeps its byte.
+	 */
+	if (buf == 0 && pthread_mutex_trylock(&capture_mutex) == 0) {
+		if (active_captures == 0 && real_cuMemAlloc(&buf, 1) == CUDA_SUCCESS) {
+			fences[fence_next].ctx_id = id;
+			fences[fence_next].buf = buf;
+			fence_next = (fence_next + 1) % FENCE_CTXS;
+		}
+		true_or_exit(pthread_mutex_unlock(&capture_mutex) == 0);
+	}
+	true_or_exit(pthread_mutex_unlock(&fence_mutex) == 0);
+	return buf;
+}
+
+static void fence_graph(CUstream hStream, int ptsz)
+{
+	CUdeviceptr buf = fence_buf();
+	cuLaunchHostFunc_func hostfunc = ptsz ? real_cuLaunchHostFunc_ptsz : real_cuLaunchHostFunc;
+	CUresult result = CUDA_ERROR_NOT_INITIALIZED;
+
+	if (buf != 0)
+		result = ptsz ? real_cuMemsetD8Async_ptsz(buf, 0, 1, hStream) :
+				real_cuMemsetD8Async(buf, 0, 1, hStream);
+	if (result != CUDA_SUCCESS && hostfunc != NULL)
+		result = hostfunc(hStream, fence_noop, NULL);
+	if (result != CUDA_SUCCESS)
+		log_debug("No fence after a graph launch: error %d", result);
+}
+
 static CUresult launch_graph(cuGraphLaunch_func real, CUgraphExec hGraphExec,
-	CUstream hStream, CUstream query_stream)
+	CUstream hStream, CUstream query_stream, int ptsz)
 {
 	CUresult result;
 
@@ -1747,6 +1815,8 @@ static CUresult launch_graph(cuGraphLaunch_func real, CUgraphExec hGraphExec,
 	continue_with_lock();
 	result = real(hGraphExec, hStream);
 	cuda_driver_check_error(result, "cuGraphLaunch");
+	if (result == CUDA_SUCCESS)
+		fence_graph(hStream, ptsz);
 	submit_done();
 	count_launch();
 	return result;
@@ -1754,13 +1824,13 @@ static CUresult launch_graph(cuGraphLaunch_func real, CUgraphExec hGraphExec,
 
 CUresult cuGraphLaunch(CUgraphExec hGraphExec, CUstream hStream)
 {
-	return launch_graph(real_cuGraphLaunch, hGraphExec, hStream, hStream);
+	return launch_graph(real_cuGraphLaunch, hGraphExec, hStream, hStream, 0);
 }
 
 CUresult cuGraphLaunch_ptsz(CUgraphExec hGraphExec, CUstream hStream)
 {
 	return launch_graph(real_cuGraphLaunch_ptsz, hGraphExec, hStream,
-		hStream ? hStream : CU_STREAM_PER_THREAD);
+		hStream ? hStream : CU_STREAM_PER_THREAD, 1);
 }
 
 static void capture_begun(CUresult result)

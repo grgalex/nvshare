@@ -2,6 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
+- CUDA graphs that copy GPU memory to the host have copied all of it once their stream is synced. Because nvshare makes GPU memory managed, they hit an NVIDIA driver bug that let the sync return before the copy had landed.
 - Applications keep running when the scheduler isn't running or stops, instead of exiting, and go back to it once it's back. See `docs/advanced-usage.md`.
 - The scheduler survives clients that disconnect, also several at once: it no longer dies of `SIGPIPE` or uses freed memory when it removes them (#30).
 - Copies of GPU memory to the host are several times faster: they go through a buffer of regular GPU memory instead of from managed memory, which the driver copies slowly, especially across NUMA nodes (`NVSHARE_DISABLE_BOUNCE_COPIES`). This made Ollama decode up to 26% slower.

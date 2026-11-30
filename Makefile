@@ -37,6 +37,7 @@ check: test
 WORKLOAD ?= tests/pytorch-add-small.py
 test-gpu:
 	@tests/gpu/run.sh $(WORKLOAD) $(COPIES)
+	@tests/gpu/graph-copy/run.sh
 
 build: build-libnvshare build-scheduler build-device-plugin
 
