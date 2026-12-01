@@ -17,6 +17,8 @@
  */
 
 #include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <unistd.h>
 #include <stdlib.h>
 #include <sys/socket.h>
@@ -24,6 +26,25 @@
 #include "common.h"
 
 int __debug = 0;
+
+/* Print "[NVSHARE][<UTC time>][LEVEL]: message" to stderr, as one line. */
+void nvshare_log(const char *level, const char *fmt, ...)
+{
+	char stamp[32] = "?";
+	struct timespec ts = { 0 };
+	struct tm tm;
+	va_list ap;
+
+	if (clock_gettime(CLOCK_REALTIME, &ts) == 0 && gmtime_r(&ts.tv_sec, &tm) != NULL)
+		strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%S", &tm);
+	flockfile(stderr);
+	fprintf(stderr, "[NVSHARE][%s.%03ldZ][%s]: ", stamp, ts.tv_nsec / 1000000, level);
+	va_start(ap, fmt);
+	vfprintf(stderr, fmt, ap);
+	va_end(ap);
+	fputc('\n', stderr);
+	funlockfile(stderr);
+}
 
 
 /*

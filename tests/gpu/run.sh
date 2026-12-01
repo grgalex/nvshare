@@ -56,6 +56,6 @@ done
 check "all copies registered" \
 	[ "$(grep -c 'Registered client' "$SCHEDULER_LOG")" -eq "$COPIES" ]
 check "every copy got the GPU lock" \
-	[ "$(grep 'Sent LOCK_OK' "$SCHEDULER_LOG" | sort -u | wc -l)" -eq "$COPIES" ]
+	[ "$(grep -o 'Sent LOCK_OK to client [0-9a-f]*' "$SCHEDULER_LOG" | sort -u | wc -l)" -eq "$COPIES" ]
 
 done_testing

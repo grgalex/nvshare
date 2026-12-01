@@ -594,11 +594,11 @@ kubectl delete -f https://raw.githubusercontent.com/grgalex/nvshare/main/kuberne
 
 Latest changes (0.2.0, unreleased):
 
+- Log messages start with their time in UTC, to the millisecond: `[NVSHARE][2026-12-01T08:32:05.123Z][INFO]: ...` (#1).
 - Starting an application no longer hangs when the scheduler accepts its connection but doesn't answer, e.g. when it's stopped, or when nvshare hits a fatal error while the application holds a lock its exit handlers need, e.g. Python's GIL (#30).
 - CUDA graphs that copy GPU memory to the host have copied all of it once their stream is synced. Because nvshare makes GPU memory managed, they hit an NVIDIA driver bug that let the sync return before the copy had landed.
 - Applications keep running when the scheduler isn't running or stops, instead of exiting, and go back to it once it's back. See `docs/advanced-usage.md`.
 - The scheduler survives clients that disconnect, also several at once: it no longer dies of `SIGPIPE` or uses freed memory when it removes them (#30).
-- Copies of GPU memory to the host are several times faster: they go through a buffer of regular GPU memory instead of from managed memory, which the driver copies slowly, especially across NUMA nodes (`NVSHARE_DISABLE_BOUNCE_COPIES`). This made Ollama decode up to 26% slower.
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
 

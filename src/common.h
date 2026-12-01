@@ -4,6 +4,7 @@
 #ifndef _COMMON_H_
 #define _COMMON_H_
 
+#include <errno.h>
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
@@ -15,37 +16,33 @@ extern ssize_t read_whole(int fd, void *buf, size_t count);
 extern size_t strlcpy(char *dst, const char *src, size_t siz);
 
 
+extern void nvshare_log(const char *level, const char *fmt, ...)
+	__attribute__((format(printf, 2, 3)));
+
 /*
  * _exit(): exit() runs the app's exit handlers, which can wait forever for a
  * lock its main thread holds, e.g. Python's GIL, when called from our threads.
  */
-#define log_fatal_errno(fmt, ...)                             \
-do {                                                          \
-	fprintf(stderr, "[NVSHARE][FATAL]: " fmt "\n", ##__VA_ARGS__); \
-	fprintf(stderr, "errno = %s\n", strerror(errno));     \
-	_exit(1);                                             \
+#define log_fatal_errno(fmt, ...)                                     \
+do {                                                                  \
+	int err_ = errno;                                             \
+	nvshare_log("FATAL", fmt ": %s", ##__VA_ARGS__, strerror(err_)); \
+	_exit(1);                                                     \
 } while (0)
 
-#define log_fatal(fmt, ...)                                   \
-do {                                                          \
-	fprintf(stderr, "[NVSHARE][FATAL]: " fmt "\n", ##__VA_ARGS__); \
-	_exit(1);                                             \
+#define log_fatal(fmt, ...)                          \
+do {                                                 \
+	nvshare_log("FATAL", fmt, ##__VA_ARGS__);    \
+	_exit(1);                                    \
 } while (0)
 
-#define log_info(fmt, ...)                      \
-do {                                              \
-	fprintf(stderr, "[NVSHARE][INFO]: " fmt "\n", ##__VA_ARGS__); \
-} while (0)
+#define log_info(fmt, ...) nvshare_log("INFO", fmt, ##__VA_ARGS__)
 
-#define log_warn(fmt, ...)                                   \
+#define log_warn(fmt, ...) nvshare_log("WARN", fmt, ##__VA_ARGS__)
+
+#define log_debug(fmt, ...)                                  \
 do {                                                         \
-	fprintf(stderr, "[NVSHARE][WARN]: " fmt "\n", ##__VA_ARGS__); \
-} while (0)
-
-/* Source: https://stackoverflow.com/a/1644898 */
-#define log_debug(fmt, ...)                                                \
-do {                                                                       \
-	if (__debug) fprintf(stderr, "[NVSHARE][DEBUG]: " fmt "\n", ##__VA_ARGS__); \
+	if (__debug) nvshare_log("DEBUG", fmt, ##__VA_ARGS__); \
 } while (0)
 
 
