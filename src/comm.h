@@ -51,7 +51,7 @@ extern uint64_t nvshare_generate_id(void);
 extern const char *nvshare_get_sock_dir(void);
 extern int nvshare_get_scheduler_path(char *sock_path);
 extern int nvshare_bind_and_listen(int *lsock, const char *sock_path);
-extern int nvshare_connect(int *rsock, const char *rpath);
+extern int nvshare_connect(int *rsock, const char *rpath, int timeout_sec);
 extern int nvshare_accept(int lsock, int *rsock);
 extern ssize_t nvshare_send_noblock(int rsock, const void *msg_p, size_t count);
 extern ssize_t nvshare_receive_noblock(int rsock, void *msg_p, size_t count);

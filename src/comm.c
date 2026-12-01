@@ -33,6 +33,7 @@
 #include <inttypes.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #include "comm.h"
 #include "common.h"
@@ -129,8 +130,11 @@ out:
 }
 
 
-static int nvshare_unix_connect(int *sock, const char *path, int socket_type)
+/* With timeout_sec, connecting and sending or receiving give up after it */
+static int nvshare_unix_connect(int *sock, const char *path, int socket_type,
+	int timeout_sec)
 {
+	struct timeval timeout = { .tv_sec = timeout_sec };
 	int ret = 0;
 	struct sockaddr_un addr;
 
@@ -138,6 +142,14 @@ static int nvshare_unix_connect(int *sock, const char *path, int socket_type)
 		ret = -errno;
 		log_info("Failed to create UNIX socket");
 		goto out;
+	}
+	/* A stopped server's full listen queue blocks connect() until SNDTIMEO */
+	if (timeout_sec > 0 &&
+	    (setsockopt(*sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0 ||
+	     setsockopt(*sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0)) {
+		ret = -errno;
+		log_debug("Failed to set a timeout on the socket: %s", strerror(-ret));
+		goto out_with_sock;
 	}
 
 	memset(&addr, 0, sizeof(addr));
@@ -184,9 +196,10 @@ out:
 }
 
 
-int nvshare_connect(int *rsock, const char *rpath)
+int nvshare_connect(int *rsock, const char *rpath, int timeout_sec)
 {
-	return RETRY_INTR(nvshare_unix_connect(rsock, rpath, SOCK_STREAM));
+	return RETRY_INTR(nvshare_unix_connect(rsock, rpath, SOCK_STREAM,
+					       timeout_sec));
 }
 
 

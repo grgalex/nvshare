@@ -6,6 +6,7 @@
 
 #include <time.h>
 #include <string.h>
+#include <unistd.h>
 
 extern int __debug;
 extern int pending_kernel_window;
@@ -14,17 +15,21 @@ extern ssize_t read_whole(int fd, void *buf, size_t count);
 extern size_t strlcpy(char *dst, const char *src, size_t siz);
 
 
+/*
+ * _exit(): exit() runs the app's exit handlers, which can wait forever for a
+ * lock its main thread holds, e.g. Python's GIL, when called from our threads.
+ */
 #define log_fatal_errno(fmt, ...)                             \
 do {                                                          \
 	fprintf(stderr, "[NVSHARE][FATAL]: " fmt "\n", ##__VA_ARGS__); \
 	fprintf(stderr, "errno = %s\n", strerror(errno));     \
-	exit(1);                                              \
+	_exit(1);                                             \
 } while (0)
 
 #define log_fatal(fmt, ...)                                   \
 do {                                                          \
 	fprintf(stderr, "[NVSHARE][FATAL]: " fmt "\n", ##__VA_ARGS__); \
-	exit(1);                                              \
+	_exit(1);                                             \
 } while (0)
 
 #define log_info(fmt, ...)                      \

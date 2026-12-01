@@ -94,7 +94,7 @@ static int change_tq(int newtq)
 		log_fatal("snprintf() failed");
 
 	ret = 0;
-	if (nvshare_connect(&rsock, nvscheduler_socket_path) != 0)
+	if (nvshare_connect(&rsock, nvscheduler_socket_path, 0) != 0)
 		log_fatal("Can't connect to nvshare-scheduler at %s: %s",
 			  nvscheduler_socket_path, strerror(errno));
 	if (write_whole(rsock, &msg, sizeof(msg)) != sizeof(msg))
@@ -117,7 +117,7 @@ static int change_status(int status)
 	msg.id = 0xBEEF;
 
 	ret = 0;
-	if (nvshare_connect(&rsock, nvscheduler_socket_path) != 0)
+	if (nvshare_connect(&rsock, nvscheduler_socket_path, 0) != 0)
 		log_fatal("Can't connect to nvshare-scheduler at %s: %s",
 			  nvscheduler_socket_path, strerror(errno));
 	if (write_whole(rsock, &msg, sizeof(msg)) != sizeof(msg))

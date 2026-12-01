@@ -26,7 +26,9 @@
 #include <signal.h>
 #include <pthread.h>
 #include <inttypes.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <semaphore.h>
 #include <errno.h>
 
@@ -61,6 +63,7 @@ char nvscheduler_socket_path[NVSHARE_SOCK_PATH_MAX];
 #define ENV_NVSHARE_EARLY_RELEASE_SECONDS "NVSHARE_EARLY_RELEASE_SECONDS"
 #define BUSY_SYNC_NS 10000000ULL /* A sync this long waited for our work */
 #define SCHEDULER_RETRY_SECONDS 1
+#define SCHEDULER_HANDSHAKE_SECONDS 5
 static uint64_t idle_ns = 5000000000ULL;
 static int inflight;		/* Submissions past the lock, not done yet */
 static uint64_t submit_gen;	/* Submissions past the lock, ever */
@@ -264,16 +267,20 @@ static void lose_scheduler(void)
 /* Connect and register with the scheduler, and take on its status. */
 static int scheduler_connect(const struct message *reg)
 {
+	struct timeval forever = { 0 };
 	struct message in_msg;
 	uint64_t id;
 	int sock;
 
-	if (nvshare_connect(&sock, nvscheduler_socket_path) != 0)
+	/* A stopped scheduler still accepts, but never answers */
+	if (nvshare_connect(&sock, nvscheduler_socket_path, SCHEDULER_HANDSHAKE_SECONDS) != 0)
 		return -1;
 	if (write_whole(sock, reg, sizeof(*reg)) != sizeof(*reg) ||
 	    nvshare_receive_block(sock, &in_msg, sizeof(in_msg)) != sizeof(in_msg) ||
 	    (in_msg.type != SCHED_ON && in_msg.type != SCHED_OFF) ||
-	    sscanf(in_msg.data, "%" SCNx64, &id) != 1) {
+	    sscanf(in_msg.data, "%" SCNx64, &id) != 1 ||
+	    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &forever, sizeof(forever)) != 0 ||
+	    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &forever, sizeof(forever)) != 0) {
 		log_debug("Failed to register with the scheduler");
 		if (close(sock) != 0)
 			log_debug("Failed to close the scheduler socket: %s", strerror(errno));
