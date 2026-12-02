@@ -793,10 +793,18 @@ CUresult cuGetProcAddress_v2(const char *symbol, void **pfn, int cudaVersion,
 }
 
 
+/* GPU memory an app may allocate: all of it but MEMINFO_RESERVE_MIB */
+static size_t mem_allocatable(size_t total)
+{
+	size_t reserve = (size_t) MEMINFO_RESERVE_MIB MiB;
+
+	return total > reserve ? total - reserve : 0;
+}
+
 CUresult cuMemAlloc(CUdeviceptr *dptr, size_t bytesize)
 {
 	static int got_max_mem_size = 0;
-	size_t junk;
+	size_t junk, total;
 	CUresult result = CUDA_SUCCESS;
 
 
@@ -804,8 +812,9 @@ CUresult cuMemAlloc(CUdeviceptr *dptr, size_t bytesize)
 	if (real_cuMemAllocManaged == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
 	if (got_max_mem_size == 0) {
-		result = cuMemGetInfo(&nvshare_size_mem_allocatable, &junk);
+		result = real_cuMemGetInfo(&junk, &total);
 		cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemGetInfo));
+		nvshare_size_mem_allocatable = mem_allocatable(total);
 		got_max_mem_size = 1;
 	}
 
@@ -847,8 +856,8 @@ CUresult cuMemFree(CUdeviceptr dptr)
 
 CUresult cuMemGetInfo(size_t *free, size_t *total)
 {
-	long long reserve_mib;
 	CUresult result = CUDA_SUCCESS;
+	size_t allocated;
 
 
 	/* Return immediately if not initialized */
@@ -887,8 +896,16 @@ CUresult cuMemGetInfo(size_t *free, size_t *total)
 	 * To avoid internal thrashing, we empirically choose a sane value for
 	 * MEMINFO_RESERVE_MIB.
 	 */
-	reserve_mib = (MEMINFO_RESERVE_MIB) MiB;
-	*free = *total - (size_t) reserve_mib;
+	/*
+	 * What this app may still allocate: other apps' memory is swapped out.
+	 * With single-process oversubscription there's no limit, so apps that
+	 * size their memory by this keep growing past the GPU's.
+	 */
+	*free = mem_allocatable(*total);
+	if (!enable_single_oversub) {
+		allocated = __atomic_load_n(&sum_allocated, __ATOMIC_RELAXED);
+		*free = *free > allocated ? *free - allocated : 0;
+	}
 
 	log_debug("nvshare's cuMemGetInfo returning free=%.2f MiB,"
 		  " total=%.2f MiB", toMiB(*free), toMiB(*total));

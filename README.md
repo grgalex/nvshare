@@ -594,11 +594,11 @@ kubectl delete -f https://raw.githubusercontent.com/grgalex/nvshare/main/kuberne
 
 Latest changes (0.2.0, unreleased):
 
+- The free GPU memory nvshare reports to an application no longer includes memory it has already allocated. Applications that size their caches by it, like vLLM, asked for more than nvshare lets them allocate and failed to start. With `NVSHARE_ENABLE_SINGLE_OVERSUB=1`, it still reports all of the GPU's memory but the reserve, so that such applications can grow past it.
 - Log messages start with their time in UTC, to the millisecond: `[NVSHARE][2026-12-01T08:32:05.123Z][INFO]: ...` (#1).
 - Starting an application no longer hangs when the scheduler accepts its connection but doesn't answer, e.g. when it's stopped, or when nvshare hits a fatal error while the application holds a lock its exit handlers need, e.g. Python's GIL (#30).
 - CUDA graphs that copy GPU memory to the host have copied all of it once their stream is synced. Because nvshare makes GPU memory managed, they hit an NVIDIA driver bug that let the sync return before the copy had landed.
 - Applications keep running when the scheduler isn't running or stops, instead of exiting, and go back to it once it's back. See `docs/advanced-usage.md`.
-- The scheduler survives clients that disconnect, also several at once: it no longer dies of `SIGPIPE` or uses freed memory when it removes them (#30).
 
 See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
