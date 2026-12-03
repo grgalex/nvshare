@@ -2,6 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
+- Applications whose threads allocate and free GPU memory at the same time no longer crash or hang nvshare's bookkeeping of their memory, and together can no longer allocate more than nvshare allows.
 - The free GPU memory nvshare reports to an application no longer includes memory it has already allocated. Applications that size their caches by it, like vLLM, asked for more than nvshare lets them allocate and failed to start. With `NVSHARE_ENABLE_SINGLE_OVERSUB=1`, it still reports all of the GPU's memory but the reserve, so that such applications can grow past it.
 - Log messages start with their time in UTC, to the millisecond: `[NVSHARE][2026-12-01T08:32:05.123Z][INFO]: ...` (#1).
 - Starting an application no longer hangs when the scheduler accepts its connection but doesn't answer, e.g. when it's stopped, or when nvshare hits a fatal error while the application holds a lock its exit handlers need, e.g. Python's GIL (#30).

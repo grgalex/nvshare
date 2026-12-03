@@ -412,13 +412,20 @@ static void bootstrap_cuda(void)
 }
 
 
-/* Append a new CUDA memory allocation at the end of the list. */
+/*
+ * The app's allocations and their sum, which the app's threads update at the
+ * same time.
+ */
+static pthread_mutex_t alloc_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+/* Append a new CUDA memory allocation at the end of the list. Called with
+ * alloc_mutex, its size already in sum_allocated.
+ */
 static void insert_cuda_allocation(CUdeviceptr dptr, size_t bytesize)
 {
 	struct cuda_mem_allocation *allocation;
 
 
-	sum_allocated += bytesize;
 	log_debug("Total allocated memory on GPU is %.2f MiB",
 		  toMiB(sum_allocated));
 
@@ -430,21 +437,27 @@ static void insert_cuda_allocation(CUdeviceptr dptr, size_t bytesize)
 	LL_APPEND(cuda_allocation_list, allocation);
 }
 
-/* Remove a CUDA memory allocation given the pointer it starts at */
+/*
+ * Remove a CUDA memory allocation given the pointer it starts at. Only the
+ * oldest: once freed, the address may already be another thread's new one.
+ */
 static void remove_cuda_allocation(CUdeviceptr rm_ptr)
 {
-	struct cuda_mem_allocation *tmp, *a;
+	struct cuda_mem_allocation *a;
 
 
-	LL_FOREACH_SAFE(cuda_allocation_list, a, tmp) {
+	true_or_exit(pthread_mutex_lock(&alloc_mutex) == 0);
+	LL_FOREACH(cuda_allocation_list, a) {
 		if (a->ptr == rm_ptr) {
 			sum_allocated -= a->size;
 			log_debug("Total allocated memory on GPU is %.2f MiB",
 				  toMiB(sum_allocated));
 			LL_DELETE(cuda_allocation_list, a);
 			free(a);
+			break;
 		}
 	}
+	true_or_exit(pthread_mutex_unlock(&alloc_mutex) == 0);
 }
 
 
@@ -806,36 +819,45 @@ CUresult cuMemAlloc(CUdeviceptr *dptr, size_t bytesize)
 	static int got_max_mem_size = 0;
 	size_t junk, total;
 	CUresult result = CUDA_SUCCESS;
+	int over;
 
 
 	/* Return immediately if not initialized */
 	if (real_cuMemAllocManaged == NULL) return CUDA_ERROR_NOT_INITIALIZED;
 
+	true_or_exit(pthread_mutex_lock(&alloc_mutex) == 0);
 	if (got_max_mem_size == 0) {
 		result = real_cuMemGetInfo(&junk, &total);
 		cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemGetInfo));
 		nvshare_size_mem_allocatable = mem_allocatable(total);
 		got_max_mem_size = 1;
 	}
-
-	if ((sum_allocated + bytesize) > nvshare_size_mem_allocatable) {
-		if (enable_single_oversub == 0) {
-			return CUDA_ERROR_OUT_OF_MEMORY;
-		} else {
-			log_warn("Memory allocations exceeded physical GPU"
-				 " memory capacity. This can cause extreme"
-				 " performance degradation!");
-		}
+	over = sum_allocated + bytesize > nvshare_size_mem_allocatable;
+	if (over && enable_single_oversub == 0) {
+		true_or_exit(pthread_mutex_unlock(&alloc_mutex) == 0);
+		return CUDA_ERROR_OUT_OF_MEMORY;
 	}
+	/* Reserve it, so that other threads' allocations count it */
+	sum_allocated += bytesize;
+	true_or_exit(pthread_mutex_unlock(&alloc_mutex) == 0);
+	if (over)
+		log_warn("Memory allocations exceeded physical GPU"
+			 " memory capacity. This can cause extreme"
+			 " performance degradation!");
 
 	log_debug("cuMemAlloc requested %zu bytes", bytesize);
 	result = real_cuMemAllocManaged(dptr, bytesize, CU_MEM_ATTACH_GLOBAL);
 	cuda_driver_check_error(result, CUDA_SYMBOL_STRING(cuMemAllocManaged));
-	log_debug("cuMemAllocManaged allocated %zu bytes at 0x%llx",
-		bytesize, *dptr);
+
+	true_or_exit(pthread_mutex_lock(&alloc_mutex) == 0);
 	if (result == CUDA_SUCCESS) {
+		log_debug("cuMemAllocManaged allocated %zu bytes at 0x%llx",
+			bytesize, *dptr);
 		insert_cuda_allocation(*dptr, bytesize);
+	} else {
+		sum_allocated -= bytesize;
 	}
+	true_or_exit(pthread_mutex_unlock(&alloc_mutex) == 0);
 
 	return result;
 }
@@ -903,7 +925,9 @@ CUresult cuMemGetInfo(size_t *free, size_t *total)
 	 */
 	*free = mem_allocatable(*total);
 	if (!enable_single_oversub) {
-		allocated = __atomic_load_n(&sum_allocated, __ATOMIC_RELAXED);
+		true_or_exit(pthread_mutex_lock(&alloc_mutex) == 0);
+		allocated = sum_allocated;
+		true_or_exit(pthread_mutex_unlock(&alloc_mutex) == 0);
 		*free = *free > allocated ? *free - allocated : 0;
 	}
 
