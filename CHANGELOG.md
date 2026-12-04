@@ -2,6 +2,7 @@
 
 ## 0.2.0 (unreleased)
 
+- On Kubernetes, Pods that request `nvshare.com/gpu` get the GPU also with NVIDIA container toolkits that use CDI: these set `NVIDIA_VISIBLE_DEVICES` to `void` in nvshare's device plugin, which passed that on instead of the GPU's UUID.
 - Applications whose threads allocate and free GPU memory at the same time no longer crash or hang nvshare's bookkeeping of their memory, and together can no longer allocate more than nvshare allows.
 - The free GPU memory nvshare reports to an application no longer includes memory it has already allocated. Applications that size their caches by it, like vLLM, asked for more than nvshare lets them allocate and failed to start. With `NVSHARE_ENABLE_SINGLE_OVERSUB=1`, it still reports all of the GPU's memory but the reserve, so that such applications can grow past it.
 - Log messages start with their time in UTC, to the millisecond: `[NVSHARE][2026-12-01T08:32:05.123Z][INFO]: ...` (#1).

@@ -67,10 +67,13 @@ func main() {
 	 * the GPU device into a container.
 	 */
 	nvidiaRuntimeUseMounts = false
-	UUID, exists = os.LookupEnv(NvidiaDevicesEnvVar)
-	if exists == false {
-		log.Printf("%s is not set, exiting", NvidiaDevicesEnvVar)
-		os.Exit(1)
+	UUID, _ = os.LookupEnv(NvidiaDevicesEnvVar)
+	if needsUUIDLookup(UUID) {
+		log.Printf("%s is %q, finding our GPU from %s and %s", NvidiaDevicesEnvVar, UUID, DevDir, NvidiaProcGPUsDir)
+		UUID, err = gpuUUID(NvidiaProcGPUsDir, DevDir)
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	/*
