@@ -107,8 +107,8 @@ static int nvshare_unix_bind(int *sock, const char *path, int socket_type)
 
 	ret = unlink(path);
 	if (ret < 0 && errno != ENOENT) {
-		log_info("Error deleting existing socket `%s'", path);
 		ret = -errno;
+		log_info("Error deleting existing socket `%s'", path);
 		goto out_with_sock;
 	}
 
