@@ -610,6 +610,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list.
 - Intra-node GPU migration.
 - Inter-node GPU migration.
 
+See [Future Work](docs/future-work.md) for the complete list.
+
 <a name="feedbk"/>
 
 ## Feedback
