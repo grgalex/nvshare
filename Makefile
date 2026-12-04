@@ -39,6 +39,10 @@ test-gpu:
 	@tests/gpu/run.sh $(WORKLOAD) $(COPIES)
 	@tests/gpu/graph-copy/run.sh
 
+# make test-k8s [K8S_WORKLOADS="pytorch-small tf-small"]: on the cluster kubectl uses
+test-k8s:
+	@tests/kubernetes/run.sh $(K8S_WORKLOADS)
+
 build: build-libnvshare build-scheduler build-device-plugin
 
 build-libnvshare:
@@ -61,7 +65,7 @@ push-scheduler:
 push-device-plugin:
 	docker push "$(IMAGE):$(DEVICE_PLUGIN_TAG)"
 
-.PHONY: all test check test-gpu
+.PHONY: all test check test-gpu test-k8s
 .PHONY: build build-libnvshare build-scheduler build-device-plugin
 .PHONY: push push-libnvshare push-scheduler push-device-plugin
 

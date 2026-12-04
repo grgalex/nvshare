@@ -466,6 +466,8 @@ resources:
 
 ### Test (Kubernetes)
 
+To run pairs of test Pods and check that they share the GPU, run `make test-k8s`. See [Testing on Kubernetes](docs/kubernetes-testing.md), which also shows how to set up a test cluster on a single host. To try them by hand:
+
 1. Deploy the test workloads:
 
       > The default tests below use about 10 GB GPU memory each. Use these if your GPU has at least 10 GB memory. Alternatively, you can pick any in the `tests/manifests` directory. The `*-small` variants use less GPU memory. You can either clone the repo or copy the link to the raw file and pass it to `kubectl`.
