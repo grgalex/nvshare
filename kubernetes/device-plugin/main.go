@@ -28,10 +28,10 @@ import (
 )
 
 const (
-	LibNvshareHostPath               = "/var/run/nvshare/libnvshare.so"
+	LibNvshareHostPath               = "/var/run/nvshare-lib/libnvshare.so"
 	LibNvshareContainerPath          = "/usr/lib/nvshare/libnvshare.so"
-	SocketHostPath                   = "/var/run/nvshare/scheduler.sock"
-	SocketContainerPath              = "/var/run/nvshare/scheduler.sock"
+	SocketDirHostPath                = "/var/run/nvshare"
+	SocketDirContainerPath           = "/var/run/nvshare"
 	NvshareVirtualDevicesEnvVar      = "NVSHARE_VIRTUAL_DEVICES"
 	NvidiaDevicesEnvVar              = "NVIDIA_VISIBLE_DEVICES"
 	NvidiaExposeMountDir             = "/var/run/nvidia-container-devices"

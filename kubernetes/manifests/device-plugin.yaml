@@ -55,7 +55,7 @@ spec:
           # A bidirectional mount ensures that mount points also show up on the
           # host. We need this because nvshare-device-plugin modifies the specs
           # of the Pods that request nvshare virtual GPUs and adds a hostPath
-          # mount for /var/run/nvshare/libnvshare.so
+          # mount for /var/run/nvshare-lib/libnvshare.so
           mountPropagation: Bidirectional
       - name: nvshare-device-plugin
         image: docker.io/grgalex/nvshare:nvshare-device-plugin-v0.1-8c2f5b90
@@ -76,7 +76,8 @@ spec:
       volumes:
         - name: host-var-run-nvshare
           hostPath:
-            path: /var/run/nvshare
+            # Not the scheduler's /var/run/nvshare, which Pods get
+            path: /var/run/nvshare-lib
             type: DirectoryOrCreate
         - name: device-plugin-socket
           hostPath:

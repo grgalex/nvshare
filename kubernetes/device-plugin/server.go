@@ -249,10 +249,10 @@ func (m *NvshareDevicePlugin) Allocate(ctx context.Context, reqs *pluginapi.Allo
 			ReadOnly:      true,
 		}
 		mounts = append(mounts, mount)
-		/* Mount scheduler socket */
+		/* The scheduler socket's directory: a restarted scheduler replaces the socket */
 		mount = &pluginapi.Mount{
-			HostPath:      SocketHostPath,
-			ContainerPath: SocketContainerPath,
+			HostPath:      SocketDirHostPath,
+			ContainerPath: SocketDirContainerPath,
 			ReadOnly:      true,
 		}
 		mounts = append(mounts, mount)

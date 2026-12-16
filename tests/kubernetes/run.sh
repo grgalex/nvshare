@@ -70,5 +70,16 @@ for w in $WORKLOADS; do
 	kubectl -n "$NS" delete $pods --wait=true >"$TEST_TMP/$w.delete"
 done
 
+kubectl -n "$NS" apply -f "$M/nvshare-readonly-pod.yaml" >"$TEST_TMP/readonly.apply"
+for i in $(seq 60); do
+	phase=$(kubectl -n "$NS" get pod nvshare-readonly -o jsonpath='{.status.phase}')
+	case "$phase" in Succeeded|Failed) break;; esac
+	sleep 2
+done
+kubectl -n "$NS" logs nvshare-readonly >"$TEST_TMP/readonly.log" || true
+sed 's/^/#   /' "$TEST_TMP/readonly.log"
+check "Pods can't change the libnvshare.so other Pods use" not_grep writable "$TEST_TMP/readonly.log"
+check "... which they do see" grep -q '^read-only /usr/lib/nvshare/libnvshare.so$' "$TEST_TMP/readonly.log"
+
 kubectl delete namespace "$NS" --wait=false >>"$TEST_TMP/ns.log"
 done_testing
