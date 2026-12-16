@@ -29,7 +29,7 @@ spec:
       priorityClassName: system-node-critical
       containers:
       - name: nvshare-scheduler
-        image: docker.io/grgalex/nvshare:nvshare-scheduler-v0.1-8c2f5b90
+        image: docker.io/grgalex/nvshare:nvshare-scheduler-v0.2.0-dev-90d046b1
         imagePullPolicy: IfNotPresent
         securityContext:
           allowPrivilegeEscalation: false
