@@ -17,6 +17,6 @@
 #ifndef _NVSHARE_VERSION_H_
 #define _NVSHARE_VERSION_H_
 
-#define NVSHARE_VERSION "0.2.0-dev"
+#define NVSHARE_VERSION "0.2.0"
 
 #endif /* _NVSHARE_VERSION_H_ */

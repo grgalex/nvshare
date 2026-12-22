@@ -179,7 +179,7 @@ View the presentation on `nvshare`:
 1. (Optional) Download the latest release tarball from the `Releases` tab or through the command-line:
 
       ```bash
-      wget https://github.com/grgalex/nvshare/releases/download/v0.1.1/nvshare-v0.1.1.tar.gz -O nvshare.tar.gz
+      wget https://github.com/grgalex/nvshare/releases/download/v0.2.0/nvshare-v0.2.0.tar.gz -O nvshare.tar.gz
       ```
 
 2. Extract the tarball:
@@ -422,6 +422,21 @@ Deploy the `nvshare` Kubernetes components:
 
 The Device Plugin runs on every GPU-enabled node in your Kubernetes cluster (currently it will fail on non-GPU nodes but that is OK) and manages a single GPU on every node. It consumes a single `nvidia.com/gpu` device and advertizes it as multiple (by default 10) `nvshare.com/gpu` devices. This means that up to 10 containers can concurrently run on the same physical GPU.
 
+#### Upgrading from 0.1
+
+Upgrading replaces the scheduler Pod. Applications that started before the
+upgrade use the old libnvshare, which exits when it loses the scheduler.
+Restarting their containers is not enough: they keep the old version's mounts,
+whose libnvshare is gone, so they run without nvshare. Delete those Pods, so
+that they are recreated with the new version, or upgrade when no nvshare
+workloads are running. Applications started after the upgrade keep running
+when the scheduler restarts, and reconnect to it.
+
+If the old device plugin Pod was deleted without running its preStop hook,
+e.g. force-deleted, the node keeps its mount of the old library at
+`/var/run/nvshare/libnvshare.so`. Unmount it
+(`umount /var/run/nvshare/libnvshare.so`) or reboot the node.
+
 <a name="usage_k8s"/>
 
 ### Usage (Kubernetes)
@@ -594,9 +609,9 @@ kubectl delete -f https://raw.githubusercontent.com/grgalex/nvshare/main/kuberne
 
 ## Changelog
 
-Latest changes (0.2.0, unreleased):
+Latest changes (0.2.0):
 
-- On Kubernetes, applications reconnect to a restarted scheduler: Pods get the scheduler socket's directory, instead of the socket itself, which a restarted scheduler replaces.
+- On Kubernetes, applications reconnect to a restarted scheduler: Pods get the scheduler socket's directory, instead of the socket itself, which a restarted scheduler replaces. The device plugin now puts `libnvshare.so` on the node in `/var/run/nvshare-lib`, outside that directory: update custom manifests to match.
 - On Kubernetes, Pods that request `nvshare.com/gpu` get the GPU also with NVIDIA container toolkits that use CDI: these set `NVIDIA_VISIBLE_DEVICES` to `void` in nvshare's device plugin, which passed that on instead of the GPU's UUID.
 - Applications whose threads allocate and free GPU memory at the same time no longer crash or hang nvshare's bookkeeping of their memory, and together can no longer allocate more than nvshare allows.
 - The free GPU memory nvshare reports to an application no longer includes memory it has already allocated. Applications that size their caches by it, like vLLM, asked for more than nvshare lets them allocate and failed to start. With `NVSHARE_ENABLE_SINGLE_OVERSUB=1`, it still reports all of the GPU's memory but the reserve, so that such applications can grow past it.
